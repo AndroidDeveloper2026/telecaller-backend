@@ -15,7 +15,7 @@ const user = new Schema({
 
 const contact = new Schema({
   name: { type: String, required: true, trim: true }, phone: { type: String, required: true, unique: true, trim: true }, email: { type: String, trim: true, lowercase: true },
-  company: { type: String, trim: true }, city: { type: String, trim: true }, extra: { type: Schema.Types.Mixed },
+  company: { type: String, trim: true }, city: { type: String, trim: true }, loanAmount: { type: Number }, leadDate: { type: Date }, extra: { type: Schema.Types.Mixed },
   status: { type: String, enum: CONTACT_STATUS, default: 'NEW', index: true }, priority: { type: Number, enum: [1, 2, 3], default: 2 }, // 1 high, 2 medium, 3 low
   assignedTo: { type: ObjectId, ref: 'User', index: true, default: null }, assignedAt: Date, callCount: { type: Number, default: 0 },
   lastCalledAt: Date, lastDisposition: String, lastNote: String, followUpAt: { type: Date, index: true }, createdBy: { type: ObjectId, ref: 'User' },
