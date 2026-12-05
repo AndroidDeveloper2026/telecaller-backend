@@ -45,6 +45,7 @@ r('get', '/queue', ['EMPLOYEE'], 'My work queue (priority first)', async (req) =
   items: await Contact.find({ assignedTo: oid(req.user!.id), status: { $in: ['ASSIGNED', 'IN_PROGRESS', 'FOLLOW_UP'] } }).sort({ priority: 1, followUpAt: 1, createdAt: 1 }).limit(20).lean(),
 }));
 r('post', '/', ['ADMIN', 'COORDINATOR'], 'Add contact', validate({ body: createS }), async (req) => {
+  if (req.user!.role === 'COORDINATOR' && !req.user!.departments.includes(req.body.department)) throw forbidden(`You coordinate ${req.user!.departments.join(' / ').toLowerCase() || 'no'} contacts only`);
   const phone = normalizePhone(req.body.phone); if (!phone) throw conflict('Invalid phone number');
   if (await Contact.exists({ phone })) throw conflict('A contact with this phone number already exists');
   return Contact.create({ ...req.body, phone, createdBy: req.user!.id });

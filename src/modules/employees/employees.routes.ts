@@ -10,7 +10,10 @@ const id = z.object({ id: objectId });
 const lead = objectId.nullable().optional(); const dept = z.enum(DEPARTMENTS as [string, ...string[]]);
 const create = z.object({ name: z.string().min(2), email: z.string().email(), phone: z.string().optional(), password: z.string().min(8).max(72), department: dept, teamLead: lead }).strict();
 const update = z.object({ name: z.string().min(2).optional(), email: z.string().email().optional(), phone: z.string().optional(), department: dept.optional(), teamLead: lead }).strict();
-const checkLead = async (id?: string | null) => { if (id && !(await User.exists({ _id: id, role: 'COORDINATOR', status: 'ACTIVE' }))) throw badRequest('Operations Coordinator not found or inactive'); };
+const checkLead = async (id?: string | null, department?: string) => {
+  if (!id) return; const c: any = await User.findOne({ _id: id, role: 'COORDINATOR', status: 'ACTIVE' }).select('departments name').lean(); if (!c) throw badRequest('Operations Coordinator not found or inactive');
+  if (department && !(c.departments || []).includes(department)) throw badRequest(`${c.name} is an ${(c.departments || []).join('/') || 'unassigned'}-department coordinator. A ${department.toLowerCase()} telecaller must report to a ${department.toLowerCase()} coordinator.`);
+};
 const listQ = pageQuery.extend({ status: z.enum(['ACTIVE', 'INACTIVE']).optional(), presence: z.string().optional(), department: dept.optional() });
 const params = (req: any) => id.parse(req.params).id;
 
@@ -20,13 +23,15 @@ r('get', '/', A, 'List employees', validate({ query: listQ }), async (req) => {
   const counts = await Contact.aggregate([{ $match: { assignedTo: { $in: ids } } }, { $group: { _id: '$assignedTo', n: { $sum: 1 } } }]); const m = new Map(counts.map((c: any) => [String(c._id), c.n]));
   page.items = page.items.map((i: any) => ({ ...i, passwordHash: undefined, refreshTokenHash: undefined, assignedCount: m.get(String(i._id)) || 0 })); return page;
 });
-r('post', '/', A, 'Create employee', validate({ body: create }), async (req) => { await checkLead(req.body.teamLead); return createUser({ ...req.body, role: 'EMPLOYEE' }); });
+r('post', '/', A, 'Create employee', validate({ body: create }), async (req) => { await checkLead(req.body.teamLead, req.body.department); return createUser({ ...req.body, role: 'EMPLOYEE' }); });
 r('get', '/:id', A, 'Employee details with performance', async (req) => {
   const u: any = await User.findOne({ _id: params(req), role: 'EMPLOYEE' }).populate('teamLead', 'name').lean(); if (!u) throw notFound('Employee not found');
   return { ...sanitize(u), performance: await employeeStats(String(u._id)) };
 });
 r('patch', '/:id', A, 'Edit employee', validate({ body: update }), async (req) => {
-  await checkLead(req.body.teamLead); const { department, ...rest } = req.body; const patch: any = { ...rest };
+  const { department, ...rest } = req.body; const patch: any = { ...rest };
+  const cur: any = await User.findOne({ _id: params(req), role: 'EMPLOYEE' }).select('departments teamLead').lean(); if (!cur) throw notFound('Employee not found');
+  await checkLead('teamLead' in req.body ? req.body.teamLead : cur.teamLead && String(cur.teamLead), department || cur.departments?.[0]);
   if (department) {
     // moving a telecaller between departments is only safe once their open work from the old department is cleared
     const open = await Contact.countDocuments({ assignedTo: params(req), status: { $ne: 'COMPLETED' }, department: { $ne: department } });

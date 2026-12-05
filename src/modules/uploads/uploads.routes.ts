@@ -56,7 +56,9 @@ function personResolver(emps: any[], label = '') {
 export const uploadsRouter = Router(); const r = api(uploadsRouter, 'uploads', '/uploads');
 r('post', '/contacts', ['ADMIN', 'COORDINATOR'], 'Import contacts from CSV/Excel. Rows with an "Assigned person" are assigned to that telecaller automatically; other rows are optionally split equally', upload.single('file'), async (req) => {
   if (!req.file) throw badRequest('File is required');
-  const bodyDept = parseDept(req.body.department); if (req.body.department && !bodyDept) throw badRequest('Department must be Admission or Loan');
+  const myDepts: string[] | null = req.user!.role === 'COORDINATOR' ? req.user!.departments : null; // a coordinator only uploads for their own department
+  if (req.body.department && !parseDept(req.body.department)) throw badRequest('Department must be Admission or Loan');
+  const bodyDept = parseDept(req.body.department) || (myDepts?.length === 1 ? myDepts[0] : undefined);
   const lead = req.user!.role === 'COORDINATOR'; const team = lead ? (await teamOf(req.user!.id)).map(String) : undefined;
   if (lead && !team!.length) throw badRequest('You have no telecallers in your team yet. Ask your admin to add some.');
   const wb = XLSX.read(req.file.buffer, { type: 'buffer', cellDates: true }); const sheet = wb.Sheets[wb.SheetNames[0]]; if (!sheet) throw badRequest('File has no data');
@@ -76,6 +78,7 @@ r('post', '/contacts', ['ADMIN', 'COORDINATOR'], 'Import contacts from CSV/Excel
     const rowDept = m.department ? parseDept(m.department) : bodyDept; // a Department column wins over the chosen default
     if (m.department && !rowDept) return void errors.push({ row: i + 2, reason: `Department "${m.department}" must be Admission or Loan` });
     if (!rowDept) return void errors.push({ row: i + 2, reason: 'Missing department (choose one before uploading, or add a Department column)' });
+    if (myDepts && !myDepts.includes(rowDept)) return void errors.push({ row: i + 2, reason: `You coordinate ${myDepts.join(' / ').toLowerCase()} only - this row is ${rowDept.toLowerCase()}` });
     if (!name) return void errors.push({ row: i + 2, reason: 'Missing name' }); if (!phone) return void errors.push({ row: i + 2, reason: 'Invalid phone number' });
     if (m.email && !/^\S+@\S+\.\S+$/.test(m.email)) return void errors.push({ row: i + 2, reason: 'Invalid email' });
     let emp: any; if (m.person) { const res = resolvers[rowDept](m.person); if (res.error) return void errors.push({ row: i + 2, reason: res.error }); emp = res.emp; }
