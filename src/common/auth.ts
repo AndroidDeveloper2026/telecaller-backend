@@ -4,7 +4,7 @@ import { User } from '../models';
 import { HttpError } from './errors';
 
 export type Role = 'ADMIN' | 'COORDINATOR' | 'EMPLOYEE';
-export interface AuthUser { id: string; role: Role; name: string; email: string }
+export interface AuthUser { id: string; role: Role; name: string; email: string; departments: string[] }
 declare global { namespace Express { interface Request { user?: AuthUser; q?: any } } }
 
 export const secrets = () => ({ access: process.env.JWT_SECRET as string, refresh: process.env.JWT_REFRESH_SECRET as string });
@@ -15,7 +15,7 @@ export async function authUserFromToken(token: string): Promise<AuthUser> {
   try { payload = jwt.verify(token, secrets().access); } catch { throw new HttpError(401, 'Invalid or expired token'); }
   const u: any = await User.findById(payload.sub).lean();
   if (!u || u.status !== 'ACTIVE') throw new HttpError(401, 'Account inactive');
-  return { id: String(u._id), role: u.role, name: u.name, email: u.email };
+  return { id: String(u._id), role: u.role, name: u.name, email: u.email, departments: u.departments || [] };
 }
 export async function authenticate(req: Request, _res: Response, next: NextFunction) {
   try {

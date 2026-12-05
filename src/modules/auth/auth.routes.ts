@@ -11,6 +11,8 @@ import { toAdmins, toLead } from '../../common/socket';
 import { hash, sanitize } from '../users/users.service';
 
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
+const ROLE_NAME: Record<string, string> = { ADMIN: 'an Admin', COORDINATOR: 'an Operations Coordinator', EMPLOYEE: 'a Telecaller' };
+const ROLE_NAME_SHORT: Record<string, string> = { ADMIN: 'Admin', COORDINATOR: 'Operations Coordinator', EMPLOYEE: 'Telecaller' };
 const GRACE_MS = 5 * 60 * 1000; // an already-rotated refresh token stays usable briefly (lost response / parallel tabs)
 const MAX_SESSIONS = 20;
 /** Issues a token pair. Each refresh gives a fresh refresh token (sliding expiry); every device keeps its own session. */
@@ -26,10 +28,12 @@ async function issue(u: any, rotateFrom?: string) {
 const loginLimit = rateLimit({ windowMs: 15 * 60 * 1000, limit: 50, standardHeaders: true, legacyHeaders: false, message: { statusCode: 429, message: 'Too many login attempts. Try again later.', error: 'Too Many Requests' } });
 
 export const authRouter = Router(); const r = api(authRouter, 'auth', '/auth');
-r('post', '/login', 'public', 'Login', loginLimit, validate({ body: z.object({ email: z.string().email(), password: z.string().min(1) }).strict() }), async (req) => {
+r('post', '/login', 'public', 'Login', loginLimit, validate({ body: z.object({ email: z.string().email(), password: z.string().min(1), role: z.enum(['ADMIN', 'COORDINATOR', 'EMPLOYEE']).optional() }).strict() }), async (req) => {
   const u = await User.findOne({ email: req.body.email.toLowerCase() }).select('+passwordHash');
   if (!u || !(await bcrypt.compare(req.body.password, u.passwordHash))) throw new HttpError(401, 'Invalid email or password');
   if (u.status !== 'ACTIVE') throw new HttpError(401, 'Account is deactivated');
+  // Role-based login: when the client says which portal the person is using, the account must belong to it.
+  if (req.body.role && req.body.role !== u.role) throw new HttpError(403, `This is ${ROLE_NAME[u.role]} account. Please choose "${ROLE_NAME_SHORT[u.role]}" on the sign-in screen.`);
   if (u.role === 'EMPLOYEE') { u.presence = 'AVAILABLE'; await u.save(); toAdmins('presence.updated', { employeeId: String(u._id), presence: 'AVAILABLE' }); toLead(String(u._id), 'presence.updated', { employeeId: String(u._id), presence: 'AVAILABLE' }); }
   return { ...(await issue(u)), user: sanitize(u) };
 });

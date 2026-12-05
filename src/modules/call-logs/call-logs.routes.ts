@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { CALL_STATUS, CallLog, Contact, User } from '../../models';
+import { CALL_STATUS, CallLog, Contact, DEPARTMENTS, User } from '../../models';
 import { api, badRequest, forbidden, notFound, validate } from '../../common/http';
 import { AuthUser } from '../../common/auth';
 import { esc, objectId, oid, pageOf, pageQuery, paging } from '../../common/util';
@@ -11,13 +11,17 @@ import { getDispositions } from '../settings/settings.routes';
 const cs = z.enum(CALL_STATUS as [string, ...string[]]); const iso = z.string().datetime({ offset: true });
 const createS = z.object({ contactId: objectId, startTime: iso, endTime: iso.optional(), duration: z.coerce.number().int().min(0).optional(), callStatus: cs.optional(), disposition: z.string(), notes: z.string().max(2000).optional(), followUpAt: iso.optional(), durationSource: z.enum(['MANUAL', 'DEVICE']).optional(), clientId: z.string().max(64).optional() }).strict();
 const updateS = z.object({ disposition: z.string().optional(), notes: z.string().max(2000).optional(), callStatus: cs.optional(), followUpAt: iso.optional() }).strict();
-export const logQuery = pageQuery.extend({ employeeId: objectId.optional(), contactId: objectId.optional(), from: z.string().optional(), to: z.string().optional(), disposition: z.string().optional(), callStatus: cs.optional() });
+export const logQuery = pageQuery.extend({ department: z.enum(DEPARTMENTS as [string, ...string[]]).optional(), employeeId: objectId.optional(), contactId: objectId.optional(), from: z.string().optional(), to: z.string().optional(), disposition: z.string().optional(), callStatus: cs.optional() });
 
 export async function buildFilter(q: any, u: AuthUser) {
   const f: any = {};
   if (u.role === 'EMPLOYEE') f.employee = oid(u.id);
   else if (u.role === 'COORDINATOR') { const team = await teamOf(u.id); f.employee = { $in: q.employeeId ? team.filter((t: any) => String(t) === q.employeeId) : team }; }
   else if (q.employeeId) f.employee = oid(q.employeeId);
+  if (q.department) { // only calls made by telecallers of that department
+    const ids = (await User.find({ role: 'EMPLOYEE', departments: q.department }).select('_id').lean()).map((x: any) => String(x._id)); const cur = f.employee;
+    f.employee = cur?.$in ? { $in: cur.$in.filter((x: any) => ids.includes(String(x))) } : cur ? (ids.includes(String(cur)) ? cur : { $in: [] }) : { $in: ids.map(oid) };
+  }
   if (q.contactId) f.contact = oid(q.contactId); if (q.disposition) f.disposition = q.disposition; if (q.callStatus) f.callStatus = q.callStatus;
   if (q.from || q.to) { f.startTime = {}; if (q.from) f.startTime.$gte = new Date(q.from); if (q.to) { const t = new Date(q.to); if (q.to.length <= 10) t.setUTCHours(23, 59, 59, 999); f.startTime.$lte = t; } }
   if (q.search) { const r = new RegExp(esc(q.search), 'i'); const ids = (await Contact.find({ $or: [{ name: r }, { phone: r }, { company: r }] }).select('_id').limit(500).lean()).map((c: any) => c._id); f.$or = [{ contact: { $in: ids } }, { notes: r }]; }

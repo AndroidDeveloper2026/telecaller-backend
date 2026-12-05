@@ -4,10 +4,13 @@ const ObjectId = Schema.Types.ObjectId;
 export const PRESENCE = ['AVAILABLE', 'ON_CALL', 'BREAK', 'OFFLINE'];
 export const CONTACT_STATUS = ['NEW', 'ASSIGNED', 'IN_PROGRESS', 'FOLLOW_UP', 'COMPLETED'];
 export const CALL_STATUS = ['CONNECTED', 'NO_ANSWER', 'BUSY', 'NOT_REACHABLE', 'WRONG_NUMBER'];
+/** Business verticals. A telecaller works in exactly one; coordinators and admins cover both. */
+export const DEPARTMENTS = ['ADMISSION', 'LOAN'];
 
 const user = new Schema({
   name: { type: String, required: true, trim: true }, email: { type: String, required: true, unique: true, lowercase: true, trim: true }, phone: { type: String, trim: true },
   passwordHash: { type: String, required: true, select: false }, role: { type: String, enum: ['ADMIN', 'COORDINATOR', 'EMPLOYEE'], default: 'EMPLOYEE', index: true }, teamLead: { type: ObjectId, ref: 'User', default: null, index: true },
+  departments: { type: [{ type: String, enum: DEPARTMENTS }], default: [], index: true },
   status: { type: String, enum: ['ACTIVE', 'INACTIVE'], default: 'ACTIVE', index: true }, presence: { type: String, enum: PRESENCE, default: 'OFFLINE' },
   refreshTokenHash: { type: String, select: false },
   refreshSessions: { type: [{ _id: false, h: String, prev: String, prevAt: Number, at: Number }], select: false, default: undefined },
@@ -16,11 +19,13 @@ const user = new Schema({
 const contact = new Schema({
   name: { type: String, required: true, trim: true }, phone: { type: String, required: true, unique: true, trim: true }, email: { type: String, trim: true, lowercase: true },
   company: { type: String, trim: true }, city: { type: String, trim: true }, loanAmount: { type: Number }, leadDate: { type: Date }, extra: { type: Schema.Types.Mixed },
+  department: { type: String, enum: DEPARTMENTS, index: true },
   status: { type: String, enum: CONTACT_STATUS, default: 'NEW', index: true }, priority: { type: Number, enum: [1, 2, 3], default: 2 }, // 1 high, 2 medium, 3 low
   assignedTo: { type: ObjectId, ref: 'User', index: true, default: null }, assignedAt: Date, callCount: { type: Number, default: 0 },
   lastCalledAt: Date, lastDisposition: String, lastNote: String, followUpAt: { type: Date, index: true }, createdBy: { type: ObjectId, ref: 'User' },
 }, { timestamps: true });
 contact.index({ assignedTo: 1, status: 1, priority: 1 });
+contact.index({ department: 1, assignedTo: 1 });
 
 const assignment = new Schema({
   contact: { type: ObjectId, ref: 'Contact', required: true, index: true }, employee: { type: ObjectId, ref: 'User', required: true, index: true },

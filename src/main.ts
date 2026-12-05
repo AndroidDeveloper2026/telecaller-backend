@@ -4,7 +4,7 @@ import http from 'http';
 import mongoose from 'mongoose';
 import { createApp } from './app';
 import { initSocket } from './common/socket';
-import { seedAdmin } from './modules/users/users.service';
+import { migrateDepartments, seedAdmin } from './modules/users/users.service';
 
 // Public DNS resolvers: fixes `querySrv ECONNREFUSED` for mongodb+srv (Atlas) URIs.
 dns.setServers(['8.8.8.8', '8.8.4.4', '1.1.1.1']);
@@ -15,6 +15,7 @@ async function connectDb() {
     try {
       await mongoose.connect(uri, { serverSelectionTimeoutMS: 10000 });
       console.log('MongoDB connected');
+      await migrateDepartments();
       await seedAdmin();
       return;
     } catch (e: any) {

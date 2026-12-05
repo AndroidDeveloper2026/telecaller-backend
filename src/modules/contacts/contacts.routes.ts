@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { Contact, CONTACT_STATUS } from '../../models';
+import { Contact, CONTACT_STATUS, DEPARTMENTS } from '../../models';
 import { api, conflict, forbidden, notFound, validate } from '../../common/http';
 import { AuthUser } from '../../common/auth';
 import { esc, normalizePhone, objectId, oid, pageOf, pageQuery, paging } from '../../common/util';
@@ -9,9 +9,10 @@ import { User } from '../../models';
 import { teamOf } from '../users/users.service';
 
 const idP = (req: any) => objectId.parse(req.params.id);
-const fields = { name: z.string().min(1), phone: z.string(), email: z.string().email().optional(), company: z.string().optional(), city: z.string().optional(), priority: z.coerce.number().int().min(1).max(3).optional() };
+const dept = z.enum(DEPARTMENTS as [string, ...string[]]);
+const fields = { department: dept, name: z.string().min(1), phone: z.string(), email: z.string().email().optional(), company: z.string().optional(), city: z.string().optional(), priority: z.coerce.number().int().min(1).max(3).optional() };
 const createS = z.object(fields).strict(); const updateS = z.object(fields).partial().strict();
-const listQ = pageQuery.extend({ status: z.enum(CONTACT_STATUS as [string, ...string[]]).optional(), assignedTo: objectId.optional(), unassigned: z.string().optional(), priority: z.coerce.number().int().optional(), disposition: z.string().optional(), followUps: z.string().optional() });
+const listQ = pageQuery.extend({ department: dept.optional(), status: z.enum(CONTACT_STATUS as [string, ...string[]]).optional(), assignedTo: objectId.optional(), unassigned: z.string().optional(), priority: z.coerce.number().int().optional(), disposition: z.string().optional(), followUps: z.string().optional() });
 
 async function scope(q: any, u: AuthUser) {
   const f: any = {};
@@ -22,6 +23,7 @@ async function scope(q: any, u: AuthUser) {
     else if (q.assignedTo) f.assignedTo = { $in: team.filter((t: any) => String(t) === q.assignedTo) };
     else f.$and = [{ $or: [{ assignedTo: { $in: team } }, { assignedTo: null, createdBy: oid(u.id) }] }];
   } else if (q.unassigned === 'true') f.assignedTo = null; else if (q.assignedTo) f.assignedTo = oid(q.assignedTo);
+  if (q.department) f.department = q.department;
   if (q.status) f.status = q.status; if (q.followUps === 'true') f.status = 'FOLLOW_UP'; if (q.priority) f.priority = q.priority; if (q.disposition) f.lastDisposition = q.disposition;
   if (q.search) { const r = new RegExp(esc(q.search), 'i'); f.$or = [{ name: r }, { phone: r }, { company: r }, { email: r }, { city: r }]; }
   return f;
@@ -50,6 +52,10 @@ r('post', '/', ['ADMIN', 'COORDINATOR'], 'Add contact', validate({ body: createS
 r('get', '/:id', 'any', 'Contact details', (req) => getContact(idP(req), req.user!));
 r('patch', '/:id', ['ADMIN'], 'Edit contact', validate({ body: updateS }), async (req) => {
   const patch: any = { ...req.body };
+  if (patch.department) {
+    const cur: any = await Contact.findById(idP(req)).select('assignedTo').lean(); if (!cur) throw notFound('Contact not found');
+    if (cur.assignedTo && !(await User.exists({ _id: cur.assignedTo, departments: patch.department }))) throw conflict('This contact is assigned to a telecaller from another department. Reassign it first.');
+  }
   if (patch.phone) { const phone = normalizePhone(patch.phone); if (!phone) throw conflict('Invalid phone number'); if (await Contact.exists({ phone, _id: { $ne: idP(req) } })) throw conflict('A contact with this phone number already exists'); patch.phone = phone; }
   const c = await Contact.findByIdAndUpdate(idP(req), patch, { new: true }).lean(); if (!c) throw notFound('Contact not found'); return c;
 });

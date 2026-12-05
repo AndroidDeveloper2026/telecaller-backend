@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { CallLog, Contact, User } from '../../models';
 import { api } from '../../common/http';
+import { DEPARTMENTS } from '../../models';
 import { TZ, dayStr, oid } from '../../common/util';
 import { getDispositions } from '../settings/settings.routes';
 import { teamOf } from '../users/users.service';
@@ -11,12 +12,14 @@ const rate = (s: number, t: number) => (t ? Math.round((s / t) * 100) : 0);
 const lastDays = (n: number) => Array.from({ length: n }, (_, i) => dayStr(new Date(Date.now() - (n - 1 - i) * 86400000)));
 
 /** Company-wide stats, or — when `team` is given — stats for just those telecallers (coordinator view). */
-export async function adminStats(range: 'today' | 'all' = 'today', team?: any[]) {
+export async function adminStats(range: 'today' | 'all' = 'today', team?: any[], dept?: string) {
   const today = dayStr(); const sk = await successKeys(); const since = new Date(Date.now() - 200 * 86400000);
-  const uf: any = team ? { _id: { $in: team } } : {}; const af: any = team ? { assignedTo: { $in: team } } : { assignedTo: { $ne: null } }; const lf: any = team ? { employee: { $in: team } } : {};
+  // optional department view: narrows telecallers (inside the coordinator's team, if any) and contacts to one department
+  const eff: any[] | undefined = dept ? (await User.find({ role: 'EMPLOYEE', departments: dept, ...(team ? { _id: { $in: team } } : {}) }).select('_id').lean()).map((u: any) => u._id) : team; const df: any = dept ? { department: dept } : {};
+  const uf: any = eff ? { _id: { $in: eff } } : {}; const af: any = { ...(team ? { assignedTo: { $in: team } } : { assignedTo: { $ne: null } }), ...df }; const lf: any = eff ? { employee: { $in: eff } } : {};
   const [totalEmployees, activeEmployees, totalContacts, assignedContacts, pendingContacts, completedContacts] = await Promise.all([
-    User.countDocuments({ role: 'EMPLOYEE', ...uf }), User.countDocuments({ role: 'EMPLOYEE', status: 'ACTIVE', ...uf }), team ? Contact.countDocuments(af) : Contact.countDocuments(), Contact.countDocuments(af),
-    Contact.countDocuments({ ...af, callCount: 0 }), Contact.countDocuments({ ...(team ? af : {}), status: 'COMPLETED' }),
+    User.countDocuments({ role: 'EMPLOYEE', ...uf }), User.countDocuments({ role: 'EMPLOYEE', status: 'ACTIVE', ...uf }), team ? Contact.countDocuments(af) : Contact.countDocuments(df), Contact.countDocuments(af),
+    Contact.countDocuments({ ...af, callCount: 0 }), Contact.countDocuments({ ...(team ? af : df), status: 'COMPLETED' }),
   ]);
   const month = { $dateToString: { format: '%Y-%m', date: '$startTime', timezone: TZ() } };
   const ok = { $sum: { $cond: [{ $in: ['$disposition', sk] }, 1, 0] } };
@@ -35,7 +38,13 @@ export async function adminStats(range: 'today' | 'all' = 'today', team?: any[])
     const a = am.get(String(e._id)) || { assigned: 0, pending: 0 }; const p = pm.get(String(e._id)) || { calls: 0, success: 0, contacts: [] };
     return { employeeId: e._id, name: e.name, phone: e.phone, status: e.status, presence: e.status === 'ACTIVE' ? e.presence : 'OFFLINE', assigned: a.assigned, called: p.contacts.length, pending: a.pending, calls: p.calls, successRate: rate(p.success, p.calls) };
   });
+  const [telecallersBy, contactsBy] = await Promise.all([
+    User.aggregate([{ $match: { role: 'EMPLOYEE', ...(team ? { _id: { $in: team } } : {}) } }, { $unwind: '$departments' }, { $group: { _id: '$departments', n: { $sum: 1 } } }]),
+    Contact.aggregate([{ $match: team ? { assignedTo: { $in: team } } : {} }, { $group: { _id: '$department', n: { $sum: 1 } } }]),
+  ]);
+  const byDepartment = DEPARTMENTS.map((k) => ({ department: k, telecallers: telecallersBy.find((x: any) => x._id === k)?.n || 0, contacts: contactsBy.find((x: any) => x._id === k)?.n || 0 }));
   return {
+    byDepartment, department: dept || null,
     cards: { totalEmployees, activeEmployees, totalContacts, assignedContacts, pendingContacts, completedContacts, totalCalls: t.total, completedCalls: t.connected, todayCalls: agg.today[0]?.n || 0, avgDuration: Math.round(t.avg || 0), successRate: rate(t.success, t.total) },
     dispositions: agg.dispositions.map((d: any) => ({ key: d._id, count: d.count })),
     daily: lastDays(14).map((d) => ({ date: d, calls: dm.get(d)?.calls || 0, success: dm.get(d)?.success || 0 })),
@@ -60,10 +69,11 @@ export async function employeeStats(id: string) {
   };
 }
 export const dashboardRouter = Router(); const r = api(dashboardRouter, 'dashboard', '/dashboard');
-r('get', '/admin', ['ADMIN'], 'Admin dashboard statistics', (req) => adminStats(req.query.range === 'all' ? 'all' : 'today'));
+const deptQ = (req: any) => (DEPARTMENTS.includes(String(req.query.department)) ? String(req.query.department) : undefined);
+r('get', '/admin', ['ADMIN'], 'Admin dashboard statistics (optional ?department=ADMISSION|LOAN)', (req) => adminStats(req.query.range === 'all' ? 'all' : 'today', undefined, deptQ(req)));
 r('get', '/employee', ['EMPLOYEE'], 'Employee dashboard statistics', (req) => employeeStats(req.user!.id));
 r('get', '/team', ['COORDINATOR'], 'Coordinator dashboard (own team only)', async (req) => {
-  const s: any = await adminStats(req.query.range === 'all' ? 'all' : 'today', await teamOf(req.user!.id)); s.cards.unassignedContacts = await Contact.countDocuments({ assignedTo: null, createdBy: oid(req.user!.id) }); return s;
+  const s: any = await adminStats(req.query.range === 'all' ? 'all' : 'today', await teamOf(req.user!.id), deptQ(req)); s.cards.unassignedContacts = await Contact.countDocuments({ assignedTo: null, createdBy: oid(req.user!.id), ...(deptQ(req) ? { department: deptQ(req) } : {}) }); return s;
 });
 
 

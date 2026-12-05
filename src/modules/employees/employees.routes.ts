@@ -1,17 +1,17 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { Contact, User } from '../../models';
-import { api, badRequest, notFound, validate } from '../../common/http';
+import { Contact, DEPARTMENTS, User } from '../../models';
+import { api, badRequest, conflict, notFound, validate } from '../../common/http';
 import { objectId, pageQuery } from '../../common/util';
 import { createUser, hash, listUsers, sanitize } from '../users/users.service';
 import { employeeStats } from '../dashboard/dashboard.routes';
 
 const id = z.object({ id: objectId });
-const lead = objectId.nullable().optional();
-const create = z.object({ name: z.string().min(2), email: z.string().email(), phone: z.string().optional(), password: z.string().min(8).max(72), teamLead: lead }).strict();
-const update = z.object({ name: z.string().min(2).optional(), email: z.string().email().optional(), phone: z.string().optional(), teamLead: lead }).strict();
+const lead = objectId.nullable().optional(); const dept = z.enum(DEPARTMENTS as [string, ...string[]]);
+const create = z.object({ name: z.string().min(2), email: z.string().email(), phone: z.string().optional(), password: z.string().min(8).max(72), department: dept, teamLead: lead }).strict();
+const update = z.object({ name: z.string().min(2).optional(), email: z.string().email().optional(), phone: z.string().optional(), department: dept.optional(), teamLead: lead }).strict();
 const checkLead = async (id?: string | null) => { if (id && !(await User.exists({ _id: id, role: 'COORDINATOR', status: 'ACTIVE' }))) throw badRequest('Operations Coordinator not found or inactive'); };
-const listQ = pageQuery.extend({ status: z.enum(['ACTIVE', 'INACTIVE']).optional(), presence: z.string().optional() });
+const listQ = pageQuery.extend({ status: z.enum(['ACTIVE', 'INACTIVE']).optional(), presence: z.string().optional(), department: dept.optional() });
 const params = (req: any) => id.parse(req.params).id;
 
 export const employeesRouter = Router(); const r = api(employeesRouter, 'employees', '/employees'); const A: ['ADMIN'] = ['ADMIN'];
@@ -26,7 +26,14 @@ r('get', '/:id', A, 'Employee details with performance', async (req) => {
   return { ...sanitize(u), performance: await employeeStats(String(u._id)) };
 });
 r('patch', '/:id', A, 'Edit employee', validate({ body: update }), async (req) => {
-  await checkLead(req.body.teamLead); const u = await User.findOneAndUpdate({ _id: params(req), role: 'EMPLOYEE' }, req.body, { new: true }).lean(); if (!u) throw notFound('Employee not found'); return sanitize(u);
+  await checkLead(req.body.teamLead); const { department, ...rest } = req.body; const patch: any = { ...rest };
+  if (department) {
+    // moving a telecaller between departments is only safe once their open work from the old department is cleared
+    const open = await Contact.countDocuments({ assignedTo: params(req), status: { $ne: 'COMPLETED' }, department: { $ne: department } });
+    if (open) throw conflict(`${open} open contact${open === 1 ? '' : 's'} from the other department ${open === 1 ? 'is' : 'are'} still assigned to this telecaller. Reassign or complete them first.`);
+    patch.departments = [department];
+  }
+  const u = await User.findOneAndUpdate({ _id: params(req), role: 'EMPLOYEE' }, patch, { new: true }).lean(); if (!u) throw notFound('Employee not found'); return sanitize(u);
 });
 r('patch', '/:id/status', A, 'Activate / deactivate', validate({ body: z.object({ status: z.enum(['ACTIVE', 'INACTIVE']) }).strict() }), async (req) => {
   const u = await User.findOneAndUpdate({ _id: params(req), role: 'EMPLOYEE' }, { status: req.body.status, ...(req.body.status === 'INACTIVE' ? { presence: 'OFFLINE', $unset: { refreshTokenHash: 1, refreshSessions: 1 } } : {}) }, { new: true }).lean();

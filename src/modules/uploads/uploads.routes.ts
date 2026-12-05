@@ -2,7 +2,7 @@ import { Router } from 'express';
 import multer from 'multer';
 import * as XLSX from 'xlsx';
 import { extname } from 'path';
-import { Contact, User } from '../../models';
+import { Contact, DEPARTMENTS, User } from '../../models';
 import { api, badRequest } from '../../common/http';
 import { normalizePhone } from '../../common/util';
 import { assign, distribute } from '../assignments/assignments.routes';
@@ -18,11 +18,14 @@ const ALIASES: Record<string, string[]> = {
   company: ['company', 'companyname', 'organization', 'organisation', 'business', 'businessname', 'businesstype'],
   loan: ['loanamount', 'loan', 'amount', 'loanamt'],
   city: ['city', 'location', 'town', 'district'],
+  department: ['department', 'dept', 'vertical', 'leadtype', 'category'],
   person: ['assignedperson', 'assignedto', 'assignee', 'assigned', 'telecaller', 'agent', 'employee'],
 };
 const key = (k: string) => k.toLowerCase().replace(/[^a-z0-9]/g, '');
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
 const str = (v: any) => (v instanceof Date ? v.toISOString().slice(0, 10) : String(v ?? '').trim());
+/** "Admission", "admissions", "Loan", "loans" ... -> canonical department key. */
+const parseDept = (v: any): string | undefined => { const s = norm(String(v ?? '')); if (!s) return undefined; if (s.startsWith('admission') || s === 'adm') return 'ADMISSION'; if (s.startsWith('loan')) return 'LOAN'; return undefined; };
 const parseLoan = (s: string) => { const n = Number(s.replace(/[^0-9.]/g, '')); return s && Number.isFinite(n) && /\d/.test(s) ? n : undefined; };
 const parseDate = (v: any): Date | undefined => {
   if (v instanceof Date) return isNaN(+v) ? undefined : new Date(Math.round(+v / 86400000) * 86400000);
@@ -37,14 +40,14 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 
   fileFilter: (_req, f, cb) => (['.csv', '.xlsx', '.xls'].includes(extname(f.originalname).toLowerCase()) ? cb(null, true) : cb(badRequest('Only .csv, .xls, .xlsx files are allowed') as any)) });
 
 /** Resolves the "Assigned person" cell to one active telecaller (exact name, email, phone, or unique first name). */
-function personResolver(emps: any[]) {
+function personResolver(emps: any[], label = '') {
   const by = (f: (e: any) => string | undefined) => { const m = new Map<string, any[]>(); emps.forEach((e) => { const k = f(e); if (k) m.set(k, [...(m.get(k) || []), e]); }); return m; };
   const name = by((e) => norm(e.name)), email = by((e) => (e.email || '').toLowerCase()), phone = by((e) => (e.phone || '').replace(/\D/g, '').slice(-10)), first = by((e) => norm(String(e.name).trim().split(/\s+/)[0]));
   return (raw: string): { emp?: any; error?: string } => {
     const t = raw.trim(); const digits = t.replace(/\D/g, '');
     const hit = (m: Map<string, any[]>, k: string) => (k ? m.get(k) : undefined);
     const found = hit(name, norm(t)) || hit(email, t.toLowerCase()) || (digits.length >= 10 ? hit(phone, digits.slice(-10)) : undefined) || hit(first, norm(t));
-    if (!found) return { error: `Assigned person "${t}" not found among your active telecallers` };
+    if (!found) return { error: `Assigned person "${t}" not found among your active ${label}telecallers` };
     if (found.length > 1) return { error: `Assigned person "${t}" matches more than one telecaller - use the full name` };
     return { emp: found[0] };
   };
@@ -53,13 +56,14 @@ function personResolver(emps: any[]) {
 export const uploadsRouter = Router(); const r = api(uploadsRouter, 'uploads', '/uploads');
 r('post', '/contacts', ['ADMIN', 'COORDINATOR'], 'Import contacts from CSV/Excel. Rows with an "Assigned person" are assigned to that telecaller automatically; other rows are optionally split equally', upload.single('file'), async (req) => {
   if (!req.file) throw badRequest('File is required');
+  const bodyDept = parseDept(req.body.department); if (req.body.department && !bodyDept) throw badRequest('Department must be Admission or Loan');
   const lead = req.user!.role === 'COORDINATOR'; const team = lead ? (await teamOf(req.user!.id)).map(String) : undefined;
   if (lead && !team!.length) throw badRequest('You have no telecallers in your team yet. Ask your admin to add some.');
   const wb = XLSX.read(req.file.buffer, { type: 'buffer', cellDates: true }); const sheet = wb.Sheets[wb.SheetNames[0]]; if (!sheet) throw badRequest('File has no data');
   const rows = XLSX.utils.sheet_to_json<Record<string, any>>(sheet, { defval: '', raw: true });
   if (!rows.length) throw badRequest('File has no rows'); if (rows.length > 50000) throw badRequest('Maximum 50,000 rows per upload');
-  const emps: any[] = await User.find({ role: 'EMPLOYEE', status: 'ACTIVE', ...(team ? { _id: { $in: team } } : {}) }).select('name email phone').lean();
-  const resolve = personResolver(emps);
+  const emps: any[] = await User.find({ role: 'EMPLOYEE', status: 'ACTIVE', ...(team ? { _id: { $in: team } } : {}) }).select('name email phone departments').lean();
+  const resolvers: Record<string, ReturnType<typeof personResolver>> = Object.fromEntries(DEPARTMENTS.map((d) => [d, personResolver(emps.filter((e) => (e.departments || []).includes(d)), `${d.toLowerCase()} `)]));
   const errors: { row: number; reason: string }[] = []; const seen = new Set<string>(); const valid: any[] = []; let dupInFile = 0;
   rows.forEach((raw, i) => {
     const m: Record<string, any> = {}; const extra: Record<string, any> = {};
@@ -69,13 +73,16 @@ r('post', '/contacts', ['ADMIN', 'COORDINATOR'], 'Import contacts from CSV/Excel
       if (f && m[f] === undefined) m[f] = f === 'date' ? v : str(v); else if (str(v) !== '') extra[k.slice(0, 50)] = str(v).slice(0, 500);
     }
     const phone = normalizePhone(m.phone); const name = m.name || '';
+    const rowDept = m.department ? parseDept(m.department) : bodyDept; // a Department column wins over the chosen default
+    if (m.department && !rowDept) return void errors.push({ row: i + 2, reason: `Department "${m.department}" must be Admission or Loan` });
+    if (!rowDept) return void errors.push({ row: i + 2, reason: 'Missing department (choose one before uploading, or add a Department column)' });
     if (!name) return void errors.push({ row: i + 2, reason: 'Missing name' }); if (!phone) return void errors.push({ row: i + 2, reason: 'Invalid phone number' });
     if (m.email && !/^\S+@\S+\.\S+$/.test(m.email)) return void errors.push({ row: i + 2, reason: 'Invalid email' });
-    let emp: any; if (m.person) { const res = resolve(m.person); if (res.error) return void errors.push({ row: i + 2, reason: res.error }); emp = res.emp; }
+    let emp: any; if (m.person) { const res = resolvers[rowDept](m.person); if (res.error) return void errors.push({ row: i + 2, reason: res.error }); emp = res.emp; }
     if (seen.has(phone)) return void dupInFile++; seen.add(phone);
     const loan = m.loan ? parseLoan(m.loan) : undefined; if (m.loan && loan === undefined) extra['Loan amount'] = m.loan;
     const leadDate = m.date ? parseDate(m.date) : undefined; if (m.date && !leadDate) extra['Date'] = str(m.date);
-    valid.push({ name: name.slice(0, 120), phone, email: m.email || undefined, company: m.company || undefined, city: m.city || undefined, loanAmount: loan, leadDate,
+    valid.push({ department: rowDept, name: name.slice(0, 120), phone, email: m.email || undefined, company: m.company || undefined, city: m.city || undefined, loanAmount: loan, leadDate,
       extra: Object.keys(extra).length ? extra : undefined, createdBy: req.user!.id, _emp: emp ? String(emp._id) : undefined });
   });
   const existing: any[] = await Contact.find({ phone: { $in: valid.map((v) => v.phone) } }).select('phone assignedTo status').lean(); const exMap = new Map(existing.map((c: any) => [c.phone, c]));
@@ -89,7 +96,8 @@ r('post', '/contacts', ['ADMIN', 'COORDINATOR'], 'Import contacts from CSV/Excel
   const people: { employeeId: string; name: string; assigned: number }[] = [];
   for (const [empId, ids] of groups) { const res = await assign(empId, ids, req.user!.id); people.push({ employeeId: empId, name: emps.find((e) => String(e._id) === empId)?.name, assigned: res.assigned }); }
   const distribution = req.body.distribute === 'true' && pool.length ? await distribute(req.user!.id, team, pool, lead ? req.user!.id : undefined) : null;
-  return { totalRows: rows.length, inserted: inserted.length, duplicates: dupInFile + (valid.length - fresh.length), invalid: errors.length, errors: errors.slice(0, 100), distribution,
+  const byDepartment = Object.fromEntries(DEPARTMENTS.map((d) => [d, inserted.filter((c: any) => c.department === d).length]));
+  return { totalRows: rows.length, inserted: inserted.length, byDepartment, duplicates: dupInFile + (valid.length - fresh.length), invalid: errors.length, errors: errors.slice(0, 100), distribution,
     assignedByName: { total: people.reduce((t, p) => t + p.assigned, 0), people } };
 });
 //------ second change ---------

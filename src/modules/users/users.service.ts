@@ -1,19 +1,33 @@
 import bcrypt from 'bcryptjs';
-import { User } from '../../models';
-import { conflict } from '../../common/http';
+import { Contact, DEPARTMENTS, User } from '../../models';
+import { badRequest, conflict } from '../../common/http';
 import { esc, pageOf, paging } from '../../common/util';
 
 export const hash = (pw: string) => bcrypt.hash(pw, 12);
 export const sanitize = (u: any) => { const o = u?.toObject ? u.toObject() : { ...u }; delete o.passwordHash; delete o.refreshTokenHash; delete o.refreshSessions; return o; };
 
-export async function createUser(d: { name: string; email: string; password: string; phone?: string; role?: string; teamLead?: string | null }) {
+export const DEPT_LABEL: Record<string, string> = { ADMISSION: 'Admission', LOAN: 'Loan' };
+/** A telecaller works in exactly one department; coordinators and admins always cover all of them. */
+export const deptsFor = (role: string, department?: string) => (role === 'EMPLOYEE' ? (department ? [department] : []) : [...DEPARTMENTS]);
+export async function createUser(d: { name: string; email: string; password: string; phone?: string; role?: string; teamLead?: string | null; department?: string }) {
   if (await User.exists({ email: d.email.toLowerCase() })) throw conflict('Email already in use');
-  return sanitize(await User.create({ name: d.name, email: d.email, phone: d.phone, role: d.role || 'EMPLOYEE', teamLead: d.teamLead || null, passwordHash: await hash(d.password) }));
+  const role = d.role || 'EMPLOYEE';
+  if (role === 'EMPLOYEE' && !d.department) throw badRequest('Department (Admission or Loan) is required for a telecaller');
+  return sanitize(await User.create({ name: d.name, email: d.email, phone: d.phone, role, teamLead: d.teamLead || null, departments: deptsFor(role, d.department), passwordHash: await hash(d.password) }));
+}
+/** One-time, idempotent backfill for data created before departments existed (LEGACY_DEPARTMENT, default LOAN). */
+export async function migrateDepartments() {
+  const want = String(process.env.LEGACY_DEPARTMENT || 'LOAN').toUpperCase(); const legacy = DEPARTMENTS.includes(want) ? want : 'LOAN';
+  const emp = await User.updateMany({ role: 'EMPLOYEE', $or: [{ departments: { $exists: false } }, { departments: { $size: 0 } }] }, { departments: [legacy] });
+  const lead = await User.updateMany({ role: { $in: ['ADMIN', 'COORDINATOR'] }, $expr: { $ne: [{ $size: { $ifNull: ['$departments', []] } }, DEPARTMENTS.length] } }, { departments: DEPARTMENTS });
+  const con = await Contact.updateMany({ $or: [{ department: { $exists: false } }, { department: null }] }, { department: legacy });
+  const n = emp.modifiedCount + lead.modifiedCount + con.modifiedCount; if (n) console.log(`[migrate] departments backfilled (${legacy}): ${emp.modifiedCount} telecallers, ${lead.modifiedCount} coordinators/admins, ${con.modifiedCount} contacts`);
 }
 /** Ids of the telecallers who report to a coordinator. */
 export const teamOf = async (coordinatorId: string) => (await User.find({ role: 'EMPLOYEE', teamLead: coordinatorId }).select('_id').lean()).map((u: any) => u._id);
 export async function listUsers(q: any, role = 'EMPLOYEE') {
   const f: any = { role };
+  if (q.department) f.departments = q.department;
   if (q.status) f.status = q.status; if (q.presence) f.presence = q.presence;
   if (q.search) { const r = new RegExp(esc(q.search), 'i'); f.$or = [{ name: r }, { email: r }, { phone: r }]; }
   const p = paging(q, ['name', 'email', 'createdAt', 'status']);

@@ -18,15 +18,15 @@ const setTeam = async (leadId: string, employeeIds: string[]) => {
 export const coordinatorsRouter = Router(); const r = api(coordinatorsRouter, 'coordinators', '/coordinators');
 r('get', '/', A, 'List Operations Coordinators', validate({ query: listQ }), async (req) => {
   const page: any = await listUsers(req.q, 'COORDINATOR'); const ids = page.items.map((i: any) => i._id);
-  const counts = await User.aggregate([{ $match: { role: 'EMPLOYEE', teamLead: { $in: ids } } }, { $group: { _id: '$teamLead', n: { $sum: 1 } } }]); const m = new Map(counts.map((c: any) => [String(c._id), c.n]));
-  page.items = page.items.map((i: any) => ({ ...sanitize(i), teamSize: m.get(String(i._id)) || 0 })); return page;
+  const counts = await User.aggregate([{ $match: { role: 'EMPLOYEE', teamLead: { $in: ids } } }, { $group: { _id: { l: '$teamLead', d: { $arrayElemAt: ['$departments', 0] } }, n: { $sum: 1 } } }]);
+  page.items = page.items.map((i: any) => { const by: Record<string, number> = { ADMISSION: 0, LOAN: 0 }; counts.filter((x: any) => String(x._id.l) === String(i._id)).forEach((x: any) => { if (x._id.d) by[x._id.d] = (by[x._id.d] || 0) + x.n; }); return { ...sanitize(i), teamSize: by.ADMISSION + by.LOAN, teamByDepartment: by }; }); return page;
 });
 r('post', '/', A, 'Create Operations Coordinator', validate({ body: create }), async (req) => {
   const { employeeIds, ...d } = req.body; const u: any = await createUser({ ...d, role: 'COORDINATOR' }); if (employeeIds?.length) await setTeam(String(u._id), employeeIds); return u;
 });
 r('get', '/:id', A, 'Coordinator with team members', async (req) => {
   const u: any = await User.findOne({ _id: params(req), role: 'COORDINATOR' }).lean(); if (!u) throw notFound('Coordinator not found');
-  return { ...sanitize(u), team: await User.find({ role: 'EMPLOYEE', teamLead: u._id }).select('name email presence status').sort({ name: 1 }).lean() };
+  return { ...sanitize(u), team: await User.find({ role: 'EMPLOYEE', teamLead: u._id }).select('name email presence status departments').sort({ name: 1 }).lean() };
 });
 r('patch', '/:id', A, 'Edit coordinator', validate({ body: update }), async (req) => {
   const u = await User.findOneAndUpdate({ _id: params(req), role: 'COORDINATOR' }, req.body, { new: true }).lean(); if (!u) throw notFound('Coordinator not found'); return sanitize(u);
