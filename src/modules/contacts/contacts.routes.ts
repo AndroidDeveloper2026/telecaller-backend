@@ -1,10 +1,11 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { Contact, CONTACT_STATUS, DEPARTMENTS } from '../../models';
+import { Assignment, Contact, CONTACT_STATUS, DEPARTMENTS } from '../../models';
 import { api, conflict, forbidden, notFound, validate } from '../../common/http';
 import { AuthUser } from '../../common/auth';
 import { esc, normalizePhone, objectId, oid, pageOf, pageQuery, paging } from '../../common/util';
-import { toAdmins, toUser } from '../../common/socket';
+import { toAdmins, toLead, toUser } from '../../common/socket';
+import { CALL_TYPES, callAlerts, canCall, pendingFilter } from './call-priority';
 import { User } from '../../models';
 import { teamOf } from '../users/users.service';
 
@@ -41,15 +42,33 @@ r('get', '/', 'any', 'List contacts (employees see only their own)', validate({ 
   const [items, total] = await Promise.all([Contact.find(f).populate('assignedTo', 'name').sort(p.sort).skip(p.skip).limit(p.limit).lean(), Contact.countDocuments(f)]);
   return pageOf(items, total, p.page, p.limit);
 });
-r('get', '/queue', ['EMPLOYEE'], 'My work queue (priority first)', async (req) => ({
-  items: await Contact.find({ assignedTo: oid(req.user!.id), status: { $in: ['ASSIGNED', 'IN_PROGRESS', 'FOLLOW_UP'] } }).sort({ priority: 1, followUpAt: 1, createdAt: 1 }).limit(20).lean(),
-}));
-r('post', '/', ['ADMIN', 'COORDINATOR'], 'Add contact', validate({ body: createS }), async (req) => {
-  if (req.user!.role === 'COORDINATOR' && !req.user!.departments.includes(req.body.department)) throw forbidden(`You coordinate ${req.user!.departments.join(' / ').toLowerCase() || 'no'} contacts only`);
+r('get', '/queue', ['EMPLOYEE'], 'My work queue: pending follow-ups first, then fresh calls, then the rest', async (req) => {
+  const now = new Date(); const me = oid(req.user!.id);
+  const [rows, pending] = await Promise.all([
+    Contact.aggregate([
+      { $match: { assignedTo: me, status: { $in: ['ASSIGNED', 'IN_PROGRESS', 'FOLLOW_UP'] } } },
+      { $addFields: { tier: { $switch: { branches: [{ case: { $and: [{ $eq: ['$status', 'FOLLOW_UP'] }, { $eq: [{ $type: '$followUpAt' }, 'date'] }, { $lte: ['$followUpAt', now] }] }, then: 0 }, { case: { $eq: ['$status', 'ASSIGNED'] }, then: 1 }], default: 2 } } } },
+      { $sort: { tier: 1, priority: 1, followUpAt: 1, createdAt: 1 } }, { $limit: 20 },
+    ]),
+    Contact.countDocuments(pendingFilter(req.user!.id, now)),
+  ]);
+  // locked = cannot be called yet because pending follow-ups must be attended first
+  return { pending, items: rows.map(({ tier, ...c }: any) => ({ ...c, callType: CALL_TYPES[tier], locked: pending > 0 && tier !== 0 })) };
+});
+r('get', '/call-alerts', ['EMPLOYEE'], 'Pending and fresh call counts (drives the call alert popup)', async (req) => callAlerts(req.user!.id));
+r('post', '/', ['ADMIN', 'COORDINATOR', 'EMPLOYEE'], 'Add contact (a telecaller\'s own lead is assigned to them automatically)', validate({ body: createS }), async (req) => {
+  if (req.user!.role !== 'ADMIN' && !req.user!.departments.includes(req.body.department)) throw forbidden(`You work ${req.user!.departments.join(' / ').toLowerCase() || 'no'} contacts only`);
   const phone = normalizePhone(req.body.phone); if (!phone) throw conflict('Invalid phone number');
   if (await Contact.exists({ phone })) throw conflict('A contact with this phone number already exists');
+  if (req.user!.role === 'EMPLOYEE') { // self-created lead: lands in the creator's own queue as a fresh call
+    const me = req.user!.id; const c = await Contact.create({ ...req.body, phone, createdBy: me, assignedTo: me, assignedAt: new Date(), status: 'ASSIGNED' });
+    await Assignment.create({ contact: c._id, employee: me, assignedBy: me, status: 'ACTIVE' });
+    toUser(me, 'assignment.updated', { count: 1, self: true }); toAdmins('dashboard.refresh', {}); toLead(me, 'dashboard.refresh', {});
+    return c;
+  }
   return Contact.create({ ...req.body, phone, createdBy: req.user!.id });
 });
+r('get', '/:id/can-call', ['EMPLOYEE'], 'May I call this contact now? (due follow-ups come first)', async (req) => canCall(req.user!.id, await getContact(idP(req), req.user!)));
 r('get', '/:id', 'any', 'Contact details', (req) => getContact(idP(req), req.user!));
 r('patch', '/:id', ['ADMIN'], 'Edit contact', validate({ body: updateS }), async (req) => {
   const patch: any = { ...req.body };
