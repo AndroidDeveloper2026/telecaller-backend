@@ -20,12 +20,18 @@ const contact = new Schema({
   name: { type: String, required: true, trim: true }, phone: { type: String, required: true, unique: true, trim: true }, email: { type: String, trim: true, lowercase: true },
   company: { type: String, trim: true }, city: { type: String, trim: true }, loanAmount: { type: Number }, leadDate: { type: Date }, extra: { type: Schema.Types.Mixed },
   department: { type: String, enum: DEPARTMENTS, index: true },
+  // matching key = last 10 digits of the mobile number; import dates drive Fresh vs Pending calls
+  phoneKey: { type: String, index: true }, importedAt: { type: Date, default: Date.now, index: true }, lastImportedAt: Date, importCount: { type: Number, default: 0 },
   status: { type: String, enum: CONTACT_STATUS, default: 'NEW', index: true }, priority: { type: Number, enum: [1, 2, 3], default: 2 }, // 1 high, 2 medium, 3 low
   assignedTo: { type: ObjectId, ref: 'User', index: true, default: null }, assignedAt: Date, callCount: { type: Number, default: 0 },
   lastCalledAt: Date, lastDisposition: String, lastNote: String, followUpAt: { type: Date, index: true }, createdBy: { type: ObjectId, ref: 'User' },
 }, { timestamps: true });
 contact.index({ assignedTo: 1, status: 1, priority: 1 });
 contact.index({ department: 1, assignedTo: 1 });
+contact.pre('validate', function (next) { // keep the matching key in step with the phone on every create/save
+  if (this.phone && (this.isNew || this.isModified('phone'))) { const d = String(this.phone).replace(/\D/g, ''); this.phoneKey = d.length > 10 ? d.slice(-10) : d; }
+  next();
+});
 
 const assignment = new Schema({
   contact: { type: ObjectId, ref: 'Contact', required: true, index: true }, employee: { type: ObjectId, ref: 'User', required: true, index: true },

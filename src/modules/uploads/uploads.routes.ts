@@ -4,9 +4,10 @@ import * as XLSX from 'xlsx';
 import { extname } from 'path';
 import { Contact, DEPARTMENTS, User } from '../../models';
 import { api, badRequest } from '../../common/http';
-import { normalizePhone } from '../../common/util';
+import { normalizePhone, phoneKey } from '../../common/util';
 import { assign, distribute } from '../assignments/assignments.routes';
 import { teamOf } from '../users/users.service';
+import { callTypeOf, pendingReasonOf } from '../contacts/call-priority';
 
 // Sheet columns: S.no | Date | Customer Name | Phone Number | Business | Loan amount | District | Assigned person
 const ALIASES: Record<string, string[]> = {
@@ -82,25 +83,54 @@ r('post', '/contacts', ['ADMIN', 'COORDINATOR'], 'Import contacts from CSV/Excel
     if (!name) return void errors.push({ row: i + 2, reason: 'Missing name' }); if (!phone) return void errors.push({ row: i + 2, reason: 'Invalid phone number' });
     if (m.email && !/^\S+@\S+\.\S+$/.test(m.email)) return void errors.push({ row: i + 2, reason: 'Invalid email' });
     let emp: any; if (m.person) { const res = resolvers[rowDept](m.person); if (res.error) return void errors.push({ row: i + 2, reason: res.error }); emp = res.emp; }
-    if (seen.has(phone)) return void dupInFile++; seen.add(phone);
+    const pk = phoneKey(phone)!; if (seen.has(pk)) return void dupInFile++; seen.add(pk); // the same mobile number twice in one file, in any format
     const loan = m.loan ? parseLoan(m.loan) : undefined; if (m.loan && loan === undefined) extra['Loan amount'] = m.loan;
     const leadDate = m.date ? parseDate(m.date) : undefined; if (m.date && !leadDate) extra['Date'] = str(m.date);
-    valid.push({ department: rowDept, name: name.slice(0, 120), phone, email: m.email || undefined, company: m.company || undefined, city: m.city || undefined, loanAmount: loan, leadDate,
+    valid.push({ _row: i + 2, phoneKey: pk, department: rowDept, name: name.slice(0, 120), phone, email: m.email || undefined, company: m.company || undefined, city: m.city || undefined, loanAmount: loan, leadDate,
       extra: Object.keys(extra).length ? extra : undefined, createdBy: req.user!.id, _emp: emp ? String(emp._id) : undefined });
   });
-  const existing: any[] = await Contact.find({ phone: { $in: valid.map((v) => v.phone) } }).select('phone assignedTo status').lean(); const exMap = new Map(existing.map((c: any) => [c.phone, c]));
-  const fresh = valid.filter((v) => !exMap.has(v.phone));
-  const inserted: any[] = fresh.length ? await Contact.insertMany(fresh.map(({ _emp, ...c }) => c), { ordered: false }) : [];
-  // Named rows -> that telecaller (new contacts, plus already-imported ones that are still unassigned).
-  const groups = new Map<string, string[]>(); const add = (e: string, id: string) => groups.set(e, [...(groups.get(e) || []), id]);
-  const pool: string[] = []; const idByPhone = new Map(inserted.map((c: any) => [c.phone, String(c._id)]));
-  fresh.forEach((v) => { const id = idByPhone.get(v.phone); if (!id) return; if (v._emp) add(v._emp, id); else pool.push(id); });
-  valid.forEach((v) => { const c = exMap.get(v.phone); if (c && v._emp && !c.assignedTo && c.status !== 'COMPLETED') add(v._emp, String(c._id)); });
+  // ---- compare with what is already in the system, by mobile number (last 10 digits) ----
+  const now = new Date();
+  const existing: any[] = await Contact.find({ $or: [{ phoneKey: { $in: valid.map((v) => v.phoneKey) } }, { phone: { $in: valid.map((v) => v.phone) } }] })
+    .select('phone phoneKey department status assignedTo createdBy callCount lastCalledAt followUpAt importedAt createdAt email company city loanAmount leadDate').lean();
+  const exMap = new Map<string, any>(); existing.forEach((c: any) => { const k = c.phoneKey || phoneKey(c.phone); if (k && !exMap.has(k)) exMap.set(k, c); });
+  const isNew = (v: any) => !exMap.has(v.phoneKey); const fresh = valid.filter(isNew); const matched = valid.filter((v) => !isNew(v));
+  const inScope = (c: any) => !lead || (c.assignedTo ? team!.includes(String(c.assignedTo)) : String(c.createdBy) === req.user!.id); // a coordinator only touches their own team's customers
+
+  // NEW customers: arrive today, so they are today's fresh calls
+  let inserted: any[] = []; let raced = 0;
+  if (fresh.length) {
+    try { inserted = await Contact.insertMany(fresh.map(({ _emp, _row, ...c }) => ({ ...c, importedAt: now, lastImportedAt: now, importCount: 1 })), { ordered: false }); }
+    catch (e: any) { if (e?.code !== 11000 && !e?.writeErrors) throw e; inserted = e.insertedDocs || []; raced = fresh.length - inserted.length; } // another import added the same number a moment ago: keep what was inserted, skip the rest
+  }
+
+  // EXISTING customers: never duplicated; assignment, status and call history are left exactly as they are
+  const known = { updated: 0, completed: 0, unassigned: 0, pending: 0, fresh: 0, other: 0, pendingBy: { followUp: 0, retry: 0, carriedOver: 0 }, assignmentsKept: 0, outsideYourTeam: 0, departmentConflicts: 0 };
+  const touch: any[] = []; const poolExisting: string[] = []; const groups = new Map<string, string[]>(); const add = (e: string, id: string) => groups.set(e, [...(groups.get(e) || []), id]);
+  for (const v of matched) {
+    const c = exMap.get(v.phoneKey);
+    if (c.department && c.department !== v.department) { known.departmentConflicts++; errors.push({ row: v._row, reason: `Customer already exists in the ${String(c.department).toLowerCase()} department - left unchanged` }); continue; }
+    if (!inScope(c)) { known.outsideYourTeam++; continue; }
+    const fill: any = {}; // only fill details the customer record is missing
+    for (const f of ['email', 'company', 'city', 'loanAmount', 'leadDate'] as const) if ((c[f] === undefined || c[f] === null || c[f] === '') && v[f] !== undefined && v[f] !== null) fill[f] = v[f];
+    touch.push({ updateOne: { filter: { _id: c._id }, update: { $set: { lastImportedAt: now, ...fill }, $inc: { importCount: 1 } } } }); known.updated++;
+    if (c.status === 'COMPLETED') known.completed++;
+    else if (!c.assignedTo) known.unassigned++; // nobody to call them yet: classified once a telecaller is assigned
+    else { const t = callTypeOf(c, now); if (t === 'PENDING') { known.pending++; const w = pendingReasonOf(c, now); known.pendingBy[w === 'FOLLOW_UP' ? 'followUp' : w === 'RETRY' ? 'retry' : 'carriedOver']++; } else if (t === 'FRESH') known.fresh++; else known.other++; }
+    if (c.assignedTo) { if (v._emp && String(c.assignedTo) !== v._emp) known.assignmentsKept++; }
+    else if (c.status !== 'COMPLETED') { if (v._emp) add(v._emp, String(c._id)); else poolExisting.push(String(c._id)); } // an unassigned customer can still be given to the named telecaller
+  }
+  if (touch.length) await Contact.bulkWrite(touch, { ordered: false });
+
+  const pool: string[] = []; const idByPhone = new Map(inserted.map((c: any) => [c.phoneKey, String(c._id)]));
+  fresh.forEach((v) => { const id = idByPhone.get(v.phoneKey); if (!id) return; if (v._emp) add(v._emp, id); else pool.push(id); });
+  pool.push(...poolExisting);
   const people: { employeeId: string; name: string; assigned: number }[] = [];
   for (const [empId, ids] of groups) { const res = await assign(empId, ids, req.user!.id); people.push({ employeeId: empId, name: emps.find((e) => String(e._id) === empId)?.name, assigned: res.assigned }); }
   const distribution = req.body.distribute === 'true' && pool.length ? await distribute(req.user!.id, team, pool, lead ? req.user!.id : undefined) : null;
   const byDepartment = Object.fromEntries(DEPARTMENTS.map((d) => [d, inserted.filter((c: any) => c.department === d).length]));
-  return { totalRows: rows.length, inserted: inserted.length, byDepartment, duplicates: dupInFile + (valid.length - fresh.length), invalid: errors.length, errors: errors.slice(0, 100), distribution,
+  return { totalRows: rows.length, inserted: inserted.length, byDepartment, duplicates: dupInFile + matched.length + raced, invalid: errors.length - known.departmentConflicts, errors: errors.slice(0, 100), distribution,
+    importedAt: now, newCustomers: inserted.length, existingCustomers: matched.length + raced, duplicatesInFile: dupInFile, existing: known,
     assignedByName: { total: people.reduce((t, p) => t + p.assigned, 0), people } };
 });
 //------ second change ---------

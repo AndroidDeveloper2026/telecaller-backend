@@ -19,7 +19,16 @@ export const normalizePhone = (p: unknown): string | null => {
   return (raw.startsWith('+') ? '+' : '') + digits;
 };
 export const TZ = () => process.env.TIMEZONE || 'Asia/Kolkata';
+/** Customers are matched by mobile number. Comparing the last 10 digits makes +91 98765 43210, 098765 43210 and 9876543210 one customer. */
+export const phoneKey = (p: unknown): string | null => { const d = String(p ?? '').replace(/\D/g, ''); if (d.length < 7 || d.length > 15) return null; return d.length > 10 ? d.slice(-10) : d; };
 export const dayStr = (d = new Date()) => new Intl.DateTimeFormat('en-CA', { timeZone: TZ() }).format(d);
+/** Start (00:00 in the business timezone) of the calendar day containing `d`. Fresh / pending calls roll over at this boundary. */
+export function startOfDay(d = new Date()): Date {
+  const guess = Date.parse(`${dayStr(d)}T00:00:00Z`);
+  const off = (t: number) => { const p = new Intl.DateTimeFormat('en-US', { timeZone: TZ(), hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }).formatToParts(new Date(t)); const g = (k: string) => +p.find((x) => x.type === k)!.value; return Date.UTC(g('year'), g('month') - 1, g('day'), g('hour'), g('minute'), g('second')) - t; };
+  let t = guess - off(guess); t = guess - off(t); return new Date(t);
+}
+export const startOfNextDay = (d = new Date()): Date => startOfDay(new Date(startOfDay(d).getTime() + 36 * 3600000));
 
 //------- 12.11.2026 -------------
 // import { Types } from 'mongoose';

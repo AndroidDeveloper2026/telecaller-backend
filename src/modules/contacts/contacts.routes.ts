@@ -3,9 +3,9 @@ import { z } from 'zod';
 import { Assignment, Contact, CONTACT_STATUS, DEPARTMENTS } from '../../models';
 import { api, conflict, forbidden, notFound, validate } from '../../common/http';
 import { AuthUser } from '../../common/auth';
-import { esc, normalizePhone, objectId, oid, pageOf, pageQuery, paging } from '../../common/util';
+import { esc, normalizePhone, objectId, oid, pageOf, pageQuery, paging, phoneKey } from '../../common/util';
 import { toAdmins, toLead, toUser } from '../../common/socket';
-import { CALL_TYPES, callAlerts, canCall, pendingFilter } from './call-priority';
+import { CALL_TYPES, PENDING_REASONS, callAlerts, canCall, pendingFilter, queueStages } from './call-priority';
 import { User } from '../../models';
 import { teamOf } from '../users/users.service';
 
@@ -42,24 +42,20 @@ r('get', '/', 'any', 'List contacts (employees see only their own)', validate({ 
   const [items, total] = await Promise.all([Contact.find(f).populate('assignedTo', 'name').sort(p.sort).skip(p.skip).limit(p.limit).lean(), Contact.countDocuments(f)]);
   return pageOf(items, total, p.page, p.limit);
 });
-r('get', '/queue', ['EMPLOYEE'], 'My work queue: pending follow-ups first, then fresh calls, then the rest', async (req) => {
-  const now = new Date(); const me = oid(req.user!.id);
+r('get', '/queue', ['EMPLOYEE'], 'My work queue: pending calls first (due follow-ups, retries, carried over from earlier imports), then fresh calls, then the rest', async (req) => {
+  const now = new Date();
   const [rows, pending] = await Promise.all([
-    Contact.aggregate([
-      { $match: { assignedTo: me, status: { $in: ['ASSIGNED', 'IN_PROGRESS', 'FOLLOW_UP'] } } },
-      { $addFields: { tier: { $switch: { branches: [{ case: { $and: [{ $eq: ['$status', 'FOLLOW_UP'] }, { $eq: [{ $type: '$followUpAt' }, 'date'] }, { $lte: ['$followUpAt', now] }] }, then: 0 }, { case: { $eq: ['$status', 'ASSIGNED'] }, then: 1 }], default: 2 } } } },
-      { $sort: { tier: 1, priority: 1, followUpAt: 1, createdAt: 1 } }, { $limit: 20 },
-    ]),
+    Contact.aggregate([...queueStages(req.user!.id, now), { $limit: 20 }]),
     Contact.countDocuments(pendingFilter(req.user!.id, now)),
   ]);
-  // locked = cannot be called yet because pending follow-ups must be attended first
-  return { pending, items: rows.map(({ tier, ...c }: any) => ({ ...c, callType: CALL_TYPES[tier], locked: pending > 0 && tier !== 0 })) };
+  // locked = cannot be called yet because pending calls must be attended first
+  return { pending, items: rows.map(({ tier, sub, ...c }: any) => ({ ...c, callType: CALL_TYPES[tier], ...(tier === 0 ? { pendingReason: PENDING_REASONS[sub] } : {}), locked: pending > 0 && tier !== 0 })) };
 });
 r('get', '/call-alerts', ['EMPLOYEE'], 'Pending and fresh call counts (drives the call alert popup)', async (req) => callAlerts(req.user!.id));
 r('post', '/', ['ADMIN', 'COORDINATOR', 'EMPLOYEE'], 'Add contact (a telecaller\'s own lead is assigned to them automatically)', validate({ body: createS }), async (req) => {
   if (req.user!.role !== 'ADMIN' && !req.user!.departments.includes(req.body.department)) throw forbidden(`You work ${req.user!.departments.join(' / ').toLowerCase() || 'no'} contacts only`);
   const phone = normalizePhone(req.body.phone); if (!phone) throw conflict('Invalid phone number');
-  if (await Contact.exists({ phone })) throw conflict('A contact with this phone number already exists');
+  if (await Contact.exists({ $or: [{ phoneKey: phoneKey(phone) }, { phone }] })) throw conflict('A contact with this phone number already exists'); // same mobile number in any format
   if (req.user!.role === 'EMPLOYEE') { // self-created lead: lands in the creator's own queue as a fresh call
     const me = req.user!.id; const c = await Contact.create({ ...req.body, phone, createdBy: me, assignedTo: me, assignedAt: new Date(), status: 'ASSIGNED' });
     await Assignment.create({ contact: c._id, employee: me, assignedBy: me, status: 'ACTIVE' });
@@ -76,7 +72,7 @@ r('patch', '/:id', ['ADMIN'], 'Edit contact', validate({ body: updateS }), async
     const cur: any = await Contact.findById(idP(req)).select('assignedTo').lean(); if (!cur) throw notFound('Contact not found');
     if (cur.assignedTo && !(await User.exists({ _id: cur.assignedTo, departments: patch.department }))) throw conflict('This contact is assigned to a telecaller from another department. Reassign it first.');
   }
-  if (patch.phone) { const phone = normalizePhone(patch.phone); if (!phone) throw conflict('Invalid phone number'); if (await Contact.exists({ phone, _id: { $ne: idP(req) } })) throw conflict('A contact with this phone number already exists'); patch.phone = phone; }
+  if (patch.phone) { const phone = normalizePhone(patch.phone); if (!phone) throw conflict('Invalid phone number'); if (await Contact.exists({ $or: [{ phoneKey: phoneKey(phone) }, { phone }], _id: { $ne: idP(req) } })) throw conflict('A contact with this phone number already exists'); patch.phone = phone; patch.phoneKey = phoneKey(phone); }
   const c = await Contact.findByIdAndUpdate(idP(req), patch, { new: true }).lean(); if (!c) throw notFound('Contact not found'); return c;
 });
 r('delete', '/:id', ['ADMIN'], 'Delete contact', async (req) => { const x = await Contact.deleteOne({ _id: idP(req) }); if (!x.deletedCount) throw notFound('Contact not found'); return { ok: true }; });
