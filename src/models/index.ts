@@ -51,6 +51,29 @@ const setting = new Schema({ key: { type: String, required: true, unique: true }
 const notification = new Schema({ user: { type: ObjectId, ref: 'User', required: true, index: true }, title: { type: String, required: true }, message: String, type: { type: String, default: 'INFO' }, read: { type: Boolean, default: false, index: true } }, { timestamps: { createdAt: true, updatedAt: false } });
 const audit = new Schema({ actor: { type: ObjectId, ref: 'User', index: true }, action: { type: String, required: true }, entity: String, entityId: String, meta: Schema.Types.Mixed }, { timestamps: { createdAt: true, updatedAt: false } });
 
+// ---- WorkPulse (desktop work monitoring) ----
+export const WP_EVENTS = ['START_DAY', 'TAKE_BREAK', 'END_BREAK', 'END_DAY', 'IDLE_START', 'IDLE_END'];
+export const WP_CATEGORIES = ['productive', 'neutral', 'unproductive'];
+/** One document per employee per day. Raw events are the source of truth; durations are derived on read. */
+const workDay = new Schema({
+  employee: { type: ObjectId, ref: 'User', required: true, index: true }, day: { type: String, required: true }, // YYYY-MM-DD in the business timezone
+  events: { type: [{ _id: false, id: { type: String, required: true }, type: { type: String, enum: WP_EVENTS, required: true }, ts: { type: Date, required: true }, reason: String }], default: [] },
+}, { timestamps: true });
+workDay.index({ employee: 1, day: 1 }, { unique: true });
+workDay.index({ day: 1 });
+/** Cumulative application / website usage reported by the desktop app for one employee-day. */
+const workUsage = new Schema({
+  employee: { type: ObjectId, ref: 'User', required: true }, day: { type: String, required: true },
+  apps: { type: [{ _id: false, name: String, category: { type: String, enum: WP_CATEGORIES, default: 'neutral' }, ms: { type: Number, default: 0 } }], default: [] },
+  sites: { type: [{ _id: false, name: String, ms: { type: Number, default: 0 } }], default: [] },
+}, { timestamps: true });
+workUsage.index({ employee: 1, day: 1 }, { unique: true });
+workUsage.index({ day: 1 });
+/** Last known desktop installation per employee; lastSeenAt doubles as the online heartbeat. */
+const workDevice = new Schema({
+  employee: { type: ObjectId, ref: 'User', required: true, unique: true }, hostname: String, platform: String, version: String, lastSeenAt: { type: Date, index: true },
+}, { timestamps: true });
+
 export const User = model<any>('User', user);
 export const Contact = model<any>('Contact', contact);
 export const Assignment = model<any>('Assignment', assignment);
@@ -58,6 +81,9 @@ export const CallLog = model<any>('CallLog', callLog);
 export const Setting = model<any>('Setting', setting);
 export const Notification = model<any>('Notification', notification);
 export const AuditLog = model<any>('AuditLog', audit);
+export const WorkDay = model<any>('WorkDay', workDay);
+export const WorkUsage = model<any>('WorkUsage', workUsage);
+export const WorkDevice = model<any>('WorkDevice', workDevice);
 
 
 //------ 19-11-2026 ------------------

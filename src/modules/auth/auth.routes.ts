@@ -10,13 +10,13 @@ import { secrets } from '../../common/auth';
 import { toAdmins, toLead } from '../../common/socket';
 import { hash, sanitize } from '../users/users.service';
 
-const sha = (s: string) => createHash('sha256').update(s).digest('hex');
+export const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 const ROLE_NAME: Record<string, string> = { ADMIN: 'an Admin', COORDINATOR: 'an Operations Coordinator', EMPLOYEE: 'a Telecaller' };
 const ROLE_NAME_SHORT: Record<string, string> = { ADMIN: 'Admin', COORDINATOR: 'Operations Coordinator', EMPLOYEE: 'Telecaller' };
 const GRACE_MS = 5 * 60 * 1000; // an already-rotated refresh token stays usable briefly (lost response / parallel tabs)
 const MAX_SESSIONS = 20;
 /** Issues a token pair. Each refresh gives a fresh refresh token (sliding expiry); every device keeps its own session. */
-async function issue(u: any, rotateFrom?: string) {
+export async function issue(u: any, rotateFrom?: string) {
   const payload = { sub: String(u._id), role: u.role }; const s = secrets();
   const accessToken = jwt.sign(payload, s.access, { expiresIn: (process.env.JWT_EXPIRES_IN || '15m') as any, jwtid: randomUUID() });
   const refreshToken = jwt.sign(payload, s.refresh, { expiresIn: (process.env.JWT_REFRESH_EXPIRES_IN || '90d') as any, jwtid: randomUUID() });
