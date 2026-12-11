@@ -105,11 +105,12 @@ export const workpulseRouter = Router(); const r = api(workpulseRouter, 'workpul
 const E: ['EMPLOYEE'] = ['EMPLOYEE'], M: ['ADMIN', 'COORDINATOR'] = ['ADMIN', 'COORDINATOR'];
 
 /* ---- desktop app (employee) ---- */
-r('post', '/login', 'public', 'WorkPulse desktop sign-in (telecaller accounts; does not change call presence)', loginLimit, validate({ body: z.object({ email: z.string().email(), password: z.string().min(1) }).strict() }), async (req) => {
+r('post', '/login', 'public', 'WorkPulse desktop sign-in (telecaller accounts; does not change call presence)', loginLimit, validate({ body: z.object({ email: z.string().email(), password: z.string().min(1), department: z.enum(['ADMISSION', 'LOAN']) }).strict() }), async (req) => {
   const u: any = await User.findOne({ email: req.body.email.toLowerCase() }).select('+passwordHash');
   if (!u || !(await bcrypt.compare(req.body.password, u.passwordHash))) throw new HttpError(401, 'Invalid email or password');
   if (u.status !== 'ACTIVE') throw new HttpError(401, 'Account is deactivated');
   if (u.role !== 'EMPLOYEE') throw new HttpError(403, 'WorkPulse is for telecaller accounts. Admins and coordinators use the web dashboard.');
+  if (!(u.departments || []).includes(req.body.department)) throw new HttpError(403, `This account is not in the ${req.body.department === 'LOAN' ? 'Loan' : 'Admission'} department. Select your own department.`);
   return { ...(await issue(u)), user: sanitize(u) };
 });
 r('post', '/logout', 'any', 'WorkPulse desktop sign-out (revokes this device only)', async (req) => {
@@ -118,9 +119,9 @@ r('post', '/logout', 'any', 'WorkPulse desktop sign-out (revokes this device onl
   return { ok: true };
 });
 r('get', '/me', E, 'Desktop identity + heartbeat', async (req) => {
-  const u: any = await User.findById(req.user!.id).select('name email teamLead').populate('teamLead', 'name').lean();
+  const u: any = await User.findById(req.user!.id).select('name email teamLead departments').populate('teamLead', 'name').lean();
   await touch(req.user!.id); // heartbeat only: no socket push here, the dashboard polls for online/offline changes
-  return { employee: { code: u.email, name: u.name, team: u.teamLead?.name || 'Unassigned', role: 'employee' }, policy: await getPolicy() };
+  return { employee: { code: u.email, name: u.name, team: u.teamLead?.name || 'Unassigned', role: 'employee', department: (u.departments || [])[0] || '' }, policy: await getPolicy() };
 });
 r('post', '/device', E, 'Register desktop device', validate({ body: z.object({ hostname: z.string().max(120), platform: z.string().max(40), version: z.string().max(40) }).strict() }), async (req) => { await touch(req.user!.id, req.body); return { ok: true }; });
 r('post', '/events', E, 'Sync attendance events from the desktop app', validate({
