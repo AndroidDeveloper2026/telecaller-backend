@@ -33,6 +33,7 @@ r('post', '/login', 'public', 'Login', loginLimit, validate({ body: z.object({ e
   if (!u || !(await bcrypt.compare(req.body.password, u.passwordHash))) throw new HttpError(401, 'Invalid email or password');
   if (u.status !== 'ACTIVE') throw new HttpError(401, 'Account is deactivated');
   // Role-based login: when the client says which portal the person is using, the account must belong to it.
+  if (u.role === 'STAFF') throw new HttpError(403, 'Backend staff sign in through the RADNUS WorkPulse desktop app.');
   if (req.body.role && req.body.role !== u.role) throw new HttpError(403, `This is ${ROLE_NAME[u.role]} account. Please choose "${ROLE_NAME_SHORT[u.role]}" on the sign-in screen.`);
   if (u.role === 'EMPLOYEE') { u.presence = 'AVAILABLE'; await u.save(); toAdmins('presence.updated', { employeeId: String(u._id), presence: 'AVAILABLE' }); toLead(String(u._id), 'presence.updated', { employeeId: String(u._id), presence: 'AVAILABLE' }); }
   return { ...(await issue(u)), user: sanitize(u) };

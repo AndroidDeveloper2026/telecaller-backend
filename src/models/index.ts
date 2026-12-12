@@ -9,8 +9,13 @@ export const DEPARTMENTS = ['ADMISSION', 'LOAN'];
 
 const user = new Schema({
   name: { type: String, required: true, trim: true }, email: { type: String, required: true, unique: true, lowercase: true, trim: true }, phone: { type: String, trim: true },
-  passwordHash: { type: String, required: true, select: false }, role: { type: String, enum: ['ADMIN', 'COORDINATOR', 'EMPLOYEE'], default: 'EMPLOYEE', index: true }, teamLead: { type: ObjectId, ref: 'User', default: null, index: true },
+  passwordHash: { type: String, required: true, select: false }, role: { type: String, enum: ['ADMIN', 'COORDINATOR', 'EMPLOYEE', 'STAFF'], default: 'EMPLOYEE', index: true }, teamLead: { type: ObjectId, ref: 'User', default: null, index: true },
   departments: { type: [{ type: String, enum: DEPARTMENTS }], default: [], index: true },
+  /** Backend staff (role STAFF) belong to a dynamic Department; telecallers/OCs keep `departments`. */
+  employeeCode: { type: String, unique: true, sparse: true }, // RAD-0001, shown in WorkPulse (generated lazily / by the migration)
+  workDepartment: { type: ObjectId, ref: 'Department', default: null, index: true },
+  /** Coordinator who monitors this person in WorkPulse (OC and Backend staff; telecallers also use teamLead). */
+  wpCoordinator: { type: ObjectId, ref: 'User', default: null, index: true },
   status: { type: String, enum: ['ACTIVE', 'INACTIVE'], default: 'ACTIVE', index: true }, presence: { type: String, enum: PRESENCE, default: 'OFFLINE' },
   refreshTokenHash: { type: String, select: false },
   refreshSessions: { type: [{ _id: false, h: String, prev: String, prevAt: Number, at: Number }], select: false, default: undefined },
@@ -52,28 +57,42 @@ const notification = new Schema({ user: { type: ObjectId, ref: 'User', required:
 const audit = new Schema({ actor: { type: ObjectId, ref: 'User', index: true }, action: { type: String, required: true }, entity: String, entityId: String, meta: Schema.Types.Mixed }, { timestamps: { createdAt: true, updatedAt: false } });
 
 // ---- WorkPulse (desktop work monitoring) ----
-export const WP_EVENTS = ['START_DAY', 'TAKE_BREAK', 'END_BREAK', 'END_DAY', 'IDLE_START', 'IDLE_END'];
+export const WP_EVENTS = ['START_DAY', 'TAKE_BREAK', 'END_BREAK', 'END_DAY', 'IDLE_START', 'IDLE_END', 'OFFLINE_START', 'OFFLINE_END'];
 export const WP_CATEGORIES = ['productive', 'neutral', 'unproductive'];
 /** One document per employee per day. Raw events are the source of truth; durations are derived on read. */
 const workDay = new Schema({
   employee: { type: ObjectId, ref: 'User', required: true, index: true }, day: { type: String, required: true }, // YYYY-MM-DD in the business timezone
   events: { type: [{ _id: false, id: { type: String, required: true }, type: { type: String, enum: WP_EVENTS, required: true }, ts: { type: Date, required: true }, reason: String }], default: [] },
+  autoClosed: { type: Boolean, default: false }, closedAt: Date, closeReason: String, // set when the system (not the employee) ended the day
 }, { timestamps: true });
 workDay.index({ employee: 1, day: 1 }, { unique: true });
 workDay.index({ day: 1 });
 /** Cumulative application / website usage reported by the desktop app for one employee-day. */
 const workUsage = new Schema({
   employee: { type: ObjectId, ref: 'User', required: true }, day: { type: String, required: true },
-  apps: { type: [{ _id: false, name: String, category: { type: String, enum: WP_CATEGORIES, default: 'neutral' }, ms: { type: Number, default: 0 } }], default: [] },
-  sites: { type: [{ _id: false, name: String, ms: { type: Number, default: 0 } }], default: [] },
+  apps: { type: [{ _id: false, name: String, category: { type: String, enum: WP_CATEGORIES, default: 'neutral' }, ms: { type: Number, default: 0 }, lastAt: Date }], default: [] },
+  sites: { type: [{ _id: false, name: String, ms: { type: Number, default: 0 }, lastAt: Date }], default: [] },
 }, { timestamps: true });
 workUsage.index({ employee: 1, day: 1 }, { unique: true });
 workUsage.index({ day: 1 });
 /** Last known desktop installation per employee; lastSeenAt doubles as the online heartbeat. */
 const workDevice = new Schema({
-  employee: { type: ObjectId, ref: 'User', required: true, unique: true }, hostname: String, platform: String, version: String, lastSeenAt: { type: Date, index: true },
+  employee: { type: ObjectId, ref: 'User', required: true, unique: true }, hostname: String, platform: String, version: String, lastSeenAt: { type: Date, index: true }, lastIp: String, firstSeenAt: Date,
 }, { timestamps: true });
 
+/** Dynamic backend departments (Loan, Admission, HR, Accounts, ...). Created by admins, never hardcoded. */
+const department = new Schema({
+  name: { type: String, required: true, trim: true, maxlength: 60 }, key: { type: String, required: true, unique: true }, // key = lower-cased name, enforces unique names
+  active: { type: Boolean, default: true, index: true }, coordinators: { type: [{ type: ObjectId, ref: 'User' }], default: [] }, createdBy: { type: ObjectId, ref: 'User' },
+}, { timestamps: true });
+/** Admin overrides for how an application / website is classified. Applied at read time so history is re-classified consistently. */
+const wpRule = new Schema({
+  kind: { type: String, enum: ['app', 'site'], required: true }, match: { type: String, required: true, lowercase: true, trim: true, maxlength: 160 },
+  category: { type: String, enum: WP_CATEGORIES, required: true }, createdBy: { type: ObjectId, ref: 'User' },
+}, { timestamps: true });
+wpRule.index({ kind: 1, match: 1 }, { unique: true });
+/** Small application icons uploaded by desktops, shared by app name. */
+const wpIcon = new Schema({ name: { type: String, required: true, unique: true }, icon: { type: String, required: true, maxlength: 20000 } }, { timestamps: true });
 export const User = model<any>('User', user);
 export const Contact = model<any>('Contact', contact);
 export const Assignment = model<any>('Assignment', assignment);
@@ -84,6 +103,9 @@ export const AuditLog = model<any>('AuditLog', audit);
 export const WorkDay = model<any>('WorkDay', workDay);
 export const WorkUsage = model<any>('WorkUsage', workUsage);
 export const WorkDevice = model<any>('WorkDevice', workDevice);
+export const Department = model<any>('Department', department);
+export const WpRule = model<any>('WpRule', wpRule);
+export const WpIcon = model<any>('WpIcon', wpIcon);
 
 
 //------ 19-11-2026 ------------------

@@ -10,6 +10,8 @@ import { migrateContactImports } from './modules/contacts/contacts.migrate';
 // Public DNS resolvers: fixes `querySrv ECONNREFUSED` for mongodb+srv (Atlas) URIs.
 dns.setServers(['8.8.8.8', '8.8.4.4', '1.1.1.1']);
 
+import { migrateWorkpulse, startWorkpulseJobs } from './modules/workpulse/workpulse.jobs';
+
 async function connectDb() {
   const uri = process.env.MONGODB_URI || 'mongodb://localhost:27017/telecaller_system';
   for (;;) {
@@ -18,6 +20,8 @@ async function connectDb() {
       console.log('MongoDB connected');
       await migrateDepartments();
       await migrateContactImports();
+      await migrateWorkpulse();
+      startWorkpulseJobs();
       await seedAdmin();
       return;
     } catch (e: any) {
