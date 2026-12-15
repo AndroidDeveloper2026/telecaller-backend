@@ -4,7 +4,7 @@ import jwt from 'jsonwebtoken';
 import rateLimit from 'express-rate-limit';
 import { createHash, randomUUID } from 'crypto';
 import { z } from 'zod';
-import { User, PRESENCE, DEPARTMENTS } from '../../models';
+import { User, PRESENCE, DEPARTMENTS, DEPT_NAMES } from '../../models';
 import { api, badRequest, validate, HttpError } from '../../common/http';
 import { secrets } from '../../common/auth';
 import { toAdmins, toLead } from '../../common/socket';
@@ -28,15 +28,15 @@ export async function issue(u: any, rotateFrom?: string) {
 const loginLimit = rateLimit({ windowMs: 15 * 60 * 1000, limit: 50, standardHeaders: true, legacyHeaders: false, message: { statusCode: 429, message: 'Too many login attempts. Try again later.', error: 'Too Many Requests' } });
 
 export const authRouter = Router(); const r = api(authRouter, 'auth', '/auth');
-r('post', '/login', 'public', 'Login', loginLimit, validate({ body: z.object({ email: z.string().email(), password: z.string().min(1), role: z.enum(['ADMIN', 'COORDINATOR', 'EMPLOYEE']).optional(), department: z.enum(DEPARTMENTS as [string, ...string[]]).optional() }).strict() }), async (req) => {
+r('post', '/login', 'public', 'Login', loginLimit, validate({ body: z.object({ email: z.string().email(), password: z.string().min(1), role: z.enum(['ADMIN', 'COORDINATOR', 'EMPLOYEE']).optional(), department: z.string().refine((v) => DEPARTMENTS.includes(v), 'Unknown department').optional() }).strict() }), async (req) => {
   const u = await User.findOne({ email: req.body.email.toLowerCase() }).select('+passwordHash');
   if (!u || !(await bcrypt.compare(req.body.password, u.passwordHash))) throw new HttpError(401, 'Invalid email or password');
   if (u.status !== 'ACTIVE') throw new HttpError(401, 'Account is deactivated');
   // Role-based login: when the client says which portal the person is using, the account must belong to it.
   if (u.role === 'STAFF') throw new HttpError(403, 'Backend staff sign in through the RADNUS WorkPulse desktop app.');
   if (req.body.role && req.body.role !== u.role) throw new HttpError(403, `This is ${ROLE_NAME[u.role]} account. Please choose "${ROLE_NAME_SHORT[u.role]}" on the sign-in screen.`);
-  // Admins cover every department; an Operations Coordinator may only sign in to a department they work in.
-  if (req.body.department && u.role === 'COORDINATOR' && !(u.departments || []).includes(req.body.department)) throw new HttpError(403, `This account does not work the ${req.body.department === 'LOAN' ? 'Loan' : 'Admission'} department. Please choose ${(u.departments || []).map((d: string) => (d === 'LOAN' ? 'Loan' : 'Admission')).join(' / ') || 'your own department'}.`);
+  // Admins cover every department; telecallers and Operations Coordinators may only sign in to a department they work in.
+  if (req.body.department && (u.role === 'COORDINATOR' || u.role === 'EMPLOYEE') && !(u.departments || []).includes(req.body.department)) throw new HttpError(403, `This account does not work in the ${DEPT_NAMES[req.body.department] || req.body.department} department. Please choose ${(u.departments || []).map((d: string) => DEPT_NAMES[d] || d).join(' / ') || 'your own department'}.`);
   if (u.role === 'EMPLOYEE') { u.presence = 'AVAILABLE'; await u.save(); toAdmins('presence.updated', { employeeId: String(u._id), presence: 'AVAILABLE' }); toLead(String(u._id), 'presence.updated', { employeeId: String(u._id), presence: 'AVAILABLE' }); }
   return { ...(await issue(u)), user: sanitize(u) };
 });

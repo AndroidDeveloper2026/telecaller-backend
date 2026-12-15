@@ -2,6 +2,7 @@ import 'dotenv/config';
 import dns from 'node:dns';
 import http from 'http';
 import mongoose from 'mongoose';
+import { loadDepartments } from './models';
 import { createApp } from './app';
 import { initSocket } from './common/socket';
 import { migrateDepartments, seedAdmin } from './modules/users/users.service';
@@ -18,6 +19,7 @@ async function connectDb() {
     try {
       await mongoose.connect(uri, { serverSelectionTimeoutMS: 10000 });
       console.log('MongoDB connected');
+      await loadDepartments();
       await migrateDepartments();
       await migrateContactImports();
       await migrateWorkpulse();

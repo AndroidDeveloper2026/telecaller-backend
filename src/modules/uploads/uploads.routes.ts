@@ -2,7 +2,7 @@ import { Router } from 'express';
 import multer from 'multer';
 import * as XLSX from 'xlsx';
 import { extname } from 'path';
-import { Contact, DEPARTMENTS, User } from '../../models';
+import { Contact, DEPARTMENTS, DEPT_NAMES, User } from '../../models';
 import { api, badRequest } from '../../common/http';
 import { normalizePhone, phoneKey } from '../../common/util';
 import { assign, distribute } from '../assignments/assignments.routes';
@@ -26,7 +26,8 @@ const key = (k: string) => k.toLowerCase().replace(/[^a-z0-9]/g, '');
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
 const str = (v: any) => (v instanceof Date ? v.toISOString().slice(0, 10) : String(v ?? '').trim());
 /** "Admission", "admissions", "Loan", "loans" ... -> canonical department key. */
-const parseDept = (v: any): string | undefined => { const s = norm(String(v ?? '')); if (!s) return undefined; if (s.startsWith('admission') || s === 'adm') return 'ADMISSION'; if (s.startsWith('loan')) return 'LOAN'; return undefined; };
+const parseDept = (v: any): string | undefined => { const s = norm(String(v ?? '')); if (!s) return undefined; const exact = DEPARTMENTS.find((k) => s === norm(k) || s === norm(DEPT_NAMES[k] || '')); if (exact) return exact; if (s === 'adm' && DEPARTMENTS.includes('ADMISSION')) return 'ADMISSION'; return DEPARTMENTS.find((k) => s.startsWith(norm(DEPT_NAMES[k] || k))); };
+const deptNames = () => DEPARTMENTS.map((k) => DEPT_NAMES[k] || k).join(', ');
 const parseLoan = (s: string) => { const n = Number(s.replace(/[^0-9.]/g, '')); return s && Number.isFinite(n) && /\d/.test(s) ? n : undefined; };
 const parseDate = (v: any): Date | undefined => {
   if (v instanceof Date) return isNaN(+v) ? undefined : new Date(Math.round(+v / 86400000) * 86400000);
@@ -58,7 +59,7 @@ export const uploadsRouter = Router(); const r = api(uploadsRouter, 'uploads', '
 r('post', '/contacts', ['ADMIN', 'COORDINATOR'], 'Import contacts from CSV/Excel. Rows with an "Assigned person" are assigned to that telecaller automatically; other rows are optionally split equally', upload.single('file'), async (req) => {
   if (!req.file) throw badRequest('File is required');
   const myDepts: string[] | null = req.user!.role === 'COORDINATOR' ? req.user!.departments : null; // a coordinator only uploads for their own department
-  if (req.body.department && !parseDept(req.body.department)) throw badRequest('Department must be Admission or Loan');
+  if (req.body.department && !parseDept(req.body.department)) throw badRequest(`Department must be one of: ${deptNames()}`);
   const bodyDept = parseDept(req.body.department) || (myDepts?.length === 1 ? myDepts[0] : undefined);
   const lead = req.user!.role === 'COORDINATOR'; const team = lead ? (await teamOf(req.user!.id)).map(String) : undefined;
   if (lead && !team!.length) throw badRequest('You have no telecallers in your team yet. Ask your admin to add some.');
@@ -77,7 +78,7 @@ r('post', '/contacts', ['ADMIN', 'COORDINATOR'], 'Import contacts from CSV/Excel
     }
     const phone = normalizePhone(m.phone); const name = m.name || '';
     const rowDept = m.department ? parseDept(m.department) : bodyDept; // a Department column wins over the chosen default
-    if (m.department && !rowDept) return void errors.push({ row: i + 2, reason: `Department "${m.department}" must be Admission or Loan` });
+    if (m.department && !rowDept) return void errors.push({ row: i + 2, reason: `Department "${m.department}" must be one of: ${deptNames()}` });
     if (!rowDept) return void errors.push({ row: i + 2, reason: 'Missing department (choose one before uploading, or add a Department column)' });
     if (myDepts && !myDepts.includes(rowDept)) return void errors.push({ row: i + 2, reason: `You coordinate ${myDepts.join(' / ').toLowerCase()} only - this row is ${rowDept.toLowerCase()}` });
     if (!name) return void errors.push({ row: i + 2, reason: 'Missing name' }); if (!phone) return void errors.push({ row: i + 2, reason: 'Invalid phone number' });

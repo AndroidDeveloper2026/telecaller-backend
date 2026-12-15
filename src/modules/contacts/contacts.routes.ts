@@ -10,7 +10,7 @@ import { User } from '../../models';
 import { teamOf } from '../users/users.service';
 
 const idP = (req: any) => objectId.parse(req.params.id);
-const dept = z.enum(DEPARTMENTS as [string, ...string[]]);
+const dept = z.string().refine((v) => DEPARTMENTS.includes(v), 'Unknown department');
 const fields = { department: dept, name: z.string().min(1), phone: z.string(), email: z.string().email().optional(), company: z.string().optional(), city: z.string().optional(), priority: z.coerce.number().int().min(1).max(3).optional() };
 const createS = z.object(fields).strict(); const updateS = z.object(fields).partial().strict();
 const listQ = pageQuery.extend({ department: dept.optional(), status: z.enum(CONTACT_STATUS as [string, ...string[]]).optional(), assignedTo: objectId.optional(), unassigned: z.string().optional(), priority: z.coerce.number().int().optional(), disposition: z.string().optional(), followUps: z.string().optional() });

@@ -7,7 +7,8 @@ import { Classifier, DEFAULT_POLICY, MONITORED_ROLES, WpPolicy, categoryOf, earl
 
 export const DAY_MS = 86400000;
 export const dayS = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD');
-export const DEPT_LABEL: Record<string, string> = { ADMISSION: 'Admission', LOAN: 'Loan' };
+import { DEPT_NAMES } from '../../models';
+export const DEPT_LABEL = DEPT_NAMES; // live list (departments added at runtime)
 export const dayBounds = (day: string) => { const ref = new Date(`${day}T12:00:00Z`); return { from: startOfDay(ref), to: startOfNextDay(ref) }; };
 export const shiftDay = (day: string, delta: number) => new Date(Date.parse(`${day}T00:00:00Z`) + delta * DAY_MS).toISOString().slice(0, 10);
 export const daysBetween = (from: string, to: string) => { const out: string[] = []; for (let d = from; d <= to && out.length < 100; d = shiftDay(d, 1)) out.push(d); return out; };
