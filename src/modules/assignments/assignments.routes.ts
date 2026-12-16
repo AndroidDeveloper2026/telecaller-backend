@@ -62,7 +62,7 @@ r('post', '/assign', AC, 'Assign / reassign contacts to one employee (coordinato
   }
   return assign(req.body.employeeId, cids, u.id);
 });
-r('post', '/distribute', AC, 'Distribute contacts equally (coordinators: own team only)', validate({ body: z.object({ employeeIds: ids.optional(), contactIds: ids.optional(), department: z.enum(DEPARTMENTS as [string, ...string[]]).optional() }).strict() }), async (req) => {
+r('post', '/distribute', AC, 'Distribute contacts equally (coordinators: own team only)', validate({ body: z.object({ employeeIds: ids.optional(), contactIds: ids.optional(), department: z.string().refine((v) => DEPARTMENTS.includes(v), 'Unknown department').optional() }).strict() }), async (req) => {
   const u = req.user!; if (u.role !== 'COORDINATOR') return distribute(u.id, req.body.employeeIds, req.body.contactIds, undefined, req.body.department);
   const team = (await teamOf(u.id)).map(String); if (!team.length) throw badRequest('You have no telecallers in your team yet');
   const emps = req.body.employeeIds?.length ? req.body.employeeIds : team; if (emps.some((e: string) => !team.includes(e))) throw forbidden('Some telecallers are not in your team');

@@ -4,13 +4,19 @@ const ObjectId = Schema.Types.ObjectId;
 export const PRESENCE = ['AVAILABLE', 'ON_CALL', 'BREAK', 'OFFLINE'];
 export const CONTACT_STATUS = ['NEW', 'ASSIGNED', 'IN_PROGRESS', 'FOLLOW_UP', 'COMPLETED'];
 export const CALL_STATUS = ['CONNECTED', 'NO_ANSWER', 'BUSY', 'NOT_REACHABLE', 'WRONG_NUMBER'];
-/** Business verticals. A telecaller works in exactly one; coordinators and admins cover both. */
-export const DEPARTMENTS = ['ADMISSION', 'LOAN'];
+/**
+ * Business departments (Admission, Loan, ...). The arrays/objects below are LIVE: admins / coordinators add departments at runtime
+ * (collection `bizdepartments`) and loadDepartments() refreshes them in place, so every importer always sees the current list.
+ * A telecaller works in exactly one; coordinators work one (or both legacy); admins cover all.
+ */
+export const DEPARTMENTS: string[] = ['ADMISSION', 'LOAN'];
+export const DEPT_NAMES: Record<string, string> = { ADMISSION: 'Admission', LOAN: 'Loan' };
+const deptValidator = { validator: (v: string) => !v || DEPARTMENTS.includes(v), message: 'Unknown department' };
 
 const user = new Schema({
   name: { type: String, required: true, trim: true }, email: { type: String, required: true, unique: true, lowercase: true, trim: true }, phone: { type: String, trim: true },
   passwordHash: { type: String, required: true, select: false }, role: { type: String, enum: ['ADMIN', 'COORDINATOR', 'EMPLOYEE', 'STAFF'], default: 'EMPLOYEE', index: true }, teamLead: { type: ObjectId, ref: 'User', default: null, index: true },
-  departments: { type: [{ type: String, enum: DEPARTMENTS }], default: [], index: true },
+  departments: { type: [{ type: String, validate: deptValidator }], default: [], index: true },
   /** Backend staff (role STAFF) belong to a dynamic Department; telecallers/OCs keep `departments`. */
   employeeCode: { type: String, unique: true, sparse: true }, // RAD-0001, shown in WorkPulse (generated lazily / by the migration)
   workDepartment: { type: ObjectId, ref: 'Department', default: null, index: true },
@@ -24,7 +30,7 @@ const user = new Schema({
 const contact = new Schema({
   name: { type: String, required: true, trim: true }, phone: { type: String, required: true, unique: true, trim: true }, email: { type: String, trim: true, lowercase: true },
   company: { type: String, trim: true }, city: { type: String, trim: true }, loanAmount: { type: Number }, leadDate: { type: Date }, extra: { type: Schema.Types.Mixed },
-  department: { type: String, enum: DEPARTMENTS, index: true },
+  department: { type: String, validate: deptValidator, index: true },
   // matching key = last 10 digits of the mobile number; import dates drive Fresh vs Pending calls
   phoneKey: { type: String, index: true }, importedAt: { type: Date, default: Date.now, index: true }, lastImportedAt: Date, importCount: { type: Number, default: 0 },
   status: { type: String, enum: CONTACT_STATUS, default: 'NEW', index: true }, priority: { type: Number, enum: [1, 2, 3], default: 2 }, // 1 high, 2 medium, 3 low
@@ -62,7 +68,7 @@ export const WP_CATEGORIES = ['productive', 'neutral', 'unproductive'];
 /** One document per employee per day. Raw events are the source of truth; durations are derived on read. */
 const workDay = new Schema({
   employee: { type: ObjectId, ref: 'User', required: true, index: true }, day: { type: String, required: true }, // YYYY-MM-DD in the business timezone
-  events: { type: [{ _id: false, id: { type: String, required: true }, type: { type: String, enum: WP_EVENTS, required: true }, ts: { type: Date, required: true }, reason: String, source: { type: String, enum: ['DESKTOP', 'MOBILE'], default: 'DESKTOP' }, deviceKey: String }], default: [] },
+  events: { type: [{ _id: false, id: { type: String, required: true }, type: { type: String, enum: WP_EVENTS, required: true }, ts: { type: Date, required: true }, reason: String }], default: [] },
   autoClosed: { type: Boolean, default: false }, closedAt: Date, closeReason: String, // set when the system (not the employee) ended the day
 }, { timestamps: true });
 workDay.index({ employee: 1, day: 1 }, { unique: true });
@@ -75,19 +81,10 @@ const workUsage = new Schema({
 }, { timestamps: true });
 workUsage.index({ employee: 1, day: 1 }, { unique: true });
 workUsage.index({ day: 1 });
-/** One row per registered device (desktop PC or phone) of an employee. lastSeenAt is the heartbeat, lastSyncAt the last successful data upload. */
+/** Last known desktop installation per employee; lastSeenAt doubles as the online heartbeat. */
 const workDevice = new Schema({
-  employee: { type: ObjectId, ref: 'User', required: true, index: true }, deviceKey: { type: String, required: true }, type: { type: String, enum: ['DESKTOP', 'MOBILE'], default: 'DESKTOP' },
-  hostname: String, platform: String, version: String, model: String, lastSeenAt: { type: Date, index: true }, lastSyncAt: Date, firstSeenAt: Date, lastIp: String,
-  appState: { type: String, enum: ['FOREGROUND', 'BACKGROUND'], default: undefined }, current: { name: String, since: Date, at: Date },
+  employee: { type: ObjectId, ref: 'User', required: true, unique: true }, hostname: String, platform: String, version: String, lastSeenAt: { type: Date, index: true }, lastIp: String, firstSeenAt: Date,
 }, { timestamps: true });
-workDevice.index({ employee: 1, deviceKey: 1 }, { unique: true });
-/** Mobile app activity: foreground/background, interaction pulses (screen name only) and call markers. No call audio, numbers or messages. */
-const workMobileEvent = new Schema({
-  employee: { type: ObjectId, ref: 'User', required: true }, id: { type: String, required: true }, day: { type: String, required: true }, deviceKey: String,
-  type: { type: String, enum: ['APP_FOREGROUND', 'APP_BACKGROUND', 'ACTIVITY', 'CALL_START', 'CALL_END'], required: true }, ts: { type: Date, required: true }, screen: { type: String, maxlength: 40 },
-}, { timestamps: { createdAt: true, updatedAt: false } });
-workMobileEvent.index({ employee: 1, id: 1 }, { unique: true }); workMobileEvent.index({ employee: 1, day: 1, ts: 1 });
 
 /** Dynamic backend departments (Loan, Admission, HR, Accounts, ...). Created by admins, never hardcoded. */
 const department = new Schema({
@@ -115,7 +112,6 @@ export const WorkDevice = model<any>('WorkDevice', workDevice);
 export const Department = model<any>('Department', department);
 export const WpRule = model<any>('WpRule', wpRule);
 export const WpIcon = model<any>('WpIcon', wpIcon);
-export const WorkMobileEvent = model<any>('WorkMobileEvent', workMobileEvent);
 
 
 //------ 19-11-2026 ------------------
@@ -168,3 +164,17 @@ export const WorkMobileEvent = model<any>('WorkMobileEvent', workMobileEvent);
 // export const Notification = model<any>('Notification', notification);
 // export const AuditLog = model<any>('AuditLog', audit);
 
+// ---------- business departments (dynamic; see DEPARTMENTS above) ----------
+const bizDepartment = new Schema({
+  key: { type: String, required: true, unique: true, uppercase: true, trim: true }, name: { type: String, required: true, trim: true },
+  active: { type: Boolean, default: true }, createdBy: { type: ObjectId, ref: 'User' },
+}, { timestamps: true });
+export const BizDepartment = model<any>('BizDepartment', bizDepartment);
+/** Seeds Admission + Loan on first run, then refreshes DEPARTMENTS / DEPT_NAMES in place. */
+export async function loadDepartments() {
+  if (!(await BizDepartment.estimatedDocumentCount())) await BizDepartment.insertMany([{ key: 'ADMISSION', name: 'Admission' }, { key: 'LOAN', name: 'Loan' }]);
+  const all: any[] = await BizDepartment.find().sort({ createdAt: 1, _id: 1 }).lean();
+  DEPARTMENTS.splice(0, DEPARTMENTS.length, ...all.map((d) => d.key));
+  for (const k of Object.keys(DEPT_NAMES)) delete DEPT_NAMES[k];
+  all.forEach((d) => { DEPT_NAMES[d.key] = d.name; });
+}
