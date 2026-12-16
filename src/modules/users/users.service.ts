@@ -1,18 +1,18 @@
 import bcrypt from 'bcryptjs';
-import { Contact, DEPARTMENTS, DEPT_NAMES, User } from '../../models';
+import { Contact, DEPARTMENTS, User } from '../../models';
 import { badRequest, conflict } from '../../common/http';
 import { esc, pageOf, paging } from '../../common/util';
 
 export const hash = (pw: string) => bcrypt.hash(pw, 12);
 export const sanitize = (u: any) => { const o = u?.toObject ? u.toObject() : { ...u }; delete o.passwordHash; delete o.refreshTokenHash; delete o.refreshSessions; return o; };
 
-export const DEPT_LABEL = DEPT_NAMES; // live: includes departments added by admins / coordinators
-/** Telecallers and Operations Coordinators each belong to exactly one department; only admins cover all. */
+export const DEPT_LABEL: Record<string, string> = { ADMISSION: 'Admission', LOAN: 'Loan' };
+/** Telecallers and Operations Coordinators each belong to exactly one department (Admission or Loan); only admins cover both. */
 export const deptsFor = (role: string, department?: string) => (role === 'ADMIN' ? [...DEPARTMENTS] : department ? [department] : []);
 export async function createUser(d: { name: string; email: string; password: string; phone?: string; role?: string; teamLead?: string | null; department?: string }) {
   if (await User.exists({ email: d.email.toLowerCase() })) throw conflict('Email already in use');
   const role = d.role || 'EMPLOYEE';
-  if (role !== 'ADMIN' && !d.department) throw badRequest(`Department is required for ${role === 'COORDINATOR' ? 'an Operations Coordinator' : 'a telecaller'}`);
+  if (role !== 'ADMIN' && !d.department) throw badRequest(`Department (Admission or Loan) is required for ${role === 'COORDINATOR' ? 'an Operations Coordinator' : 'a telecaller'}`);
   return sanitize(await User.create({ name: d.name, email: d.email, phone: d.phone, role, teamLead: d.teamLead || null, departments: deptsFor(role, d.department), passwordHash: await hash(d.password) }));
 }
 /** One-time, idempotent backfill for data created before departments existed (LEGACY_DEPARTMENT, default LOAN). */

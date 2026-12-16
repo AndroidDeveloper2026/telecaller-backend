@@ -7,7 +7,7 @@ import { createUser, hash, listUsers, sanitize } from '../users/users.service';
 import { employeeStats } from '../dashboard/dashboard.routes';
 
 const id = z.object({ id: objectId });
-const lead = objectId.nullable().optional(); const dept = z.string().refine((v) => DEPARTMENTS.includes(v), 'Unknown department');
+const lead = objectId.nullable().optional(); const dept = z.enum(DEPARTMENTS as [string, ...string[]]);
 const create = z.object({ name: z.string().min(2), email: z.string().email(), phone: z.string().optional(), password: z.string().min(8).max(72), department: dept, teamLead: lead }).strict();
 const update = z.object({ name: z.string().min(2).optional(), email: z.string().email().optional(), phone: z.string().optional(), department: dept.optional(), teamLead: lead }).strict();
 const checkLead = async (id?: string | null, department?: string) => {

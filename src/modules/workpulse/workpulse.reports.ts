@@ -1,9 +1,9 @@
 import * as XLSX from 'xlsx';
 import { z } from 'zod';
-import { WorkDevice } from '../../models';
+import { CallLog, WorkDevice } from '../../models';
 import { validate, HttpError } from '../../common/http';
 import { TZ } from '../../common/util';
-import { aggregate, filterQ, loadRange, Row } from './workpulse.core';
+import { aggregate, dayBounds, deviceStatus, filterQ, loadRange, Row } from './workpulse.core';
 
 const M: ['ADMIN', 'COORDINATOR'] = ['ADMIN', 'COORDINATOR'];
 type Col = { key: string; label: string; type?: 'text' | 'min' | 'pct' | 'dt' | 'num' };
@@ -13,18 +13,20 @@ const dt = (d: any) => (d ? new Date(d).toISOString() : '');
 const fmtDt = (d: any) => (d ? new Intl.DateTimeFormat('en-CA', { timeZone: TZ(), dateStyle: 'short', timeStyle: 'short', hourCycle: 'h23' }).format(new Date(d)).replace(',', '') : '');
 
 export const REPORTS: Record<string, string> = {
-  employee: 'Employee-wise report', department: 'Department-wise report', telecalling: 'Telecalling report', oc: 'OC report', backend: 'Backend report', 'backend-department': 'Backend department report',
+  employee: 'Employee-wise performance', department: 'Department-wise performance', calls: 'Calls report', 'desktop-activity': 'Desktop activity report', 'mobile-activity': 'Mobile activity report', telecalling: 'Telecalling report', oc: 'OC report', backend: 'Backend report', 'backend-department': 'Backend department report',
   attendance: 'Attendance report', 'working-hours': 'Working-hours report', idle: 'Idle-time report', break: 'Break-time report', applications: 'Application usage report', websites: 'Website usage report',
   'missed-end-day': 'Missed End Day report', 'offline-devices': 'Offline device report',
 };
 const who: Col[] = [{ key: 'employee', label: 'Employee' }, { key: 'code', label: 'Employee ID' }, { key: 'category', label: 'Category' }, { key: 'department', label: 'Department' }, { key: 'coordinator', label: 'Coordinator' }];
 const base = (e: any) => ({ employee: e.name, code: e.code, category: e.category, department: e.department, coordinator: e.coordinator?.name || '' });
-const TIME: Col[] = [{ key: 'active', label: 'Active (min)', type: 'min' }, { key: 'idle', label: 'Idle (min)', type: 'min' }, { key: 'break', label: 'Break (min)', type: 'min' }];
+const TIME: Col[] = [
+  // (working = desktop + mobile counted once; call time is part of working time)
+{ key: 'active', label: 'Active (min)', type: 'min' }, { key: 'idle', label: 'Idle (min)', type: 'min' }, { key: 'break', label: 'Break (min)', type: 'min' }];
 
 async function build(type: string, L: Awaited<ReturnType<typeof loadRange>>): Promise<{ columns: Col[]; rows: any[] }> {
   const flat: Row[] = L.perUser.flatMap((p) => p.rows), agg = L.perUser.map((p) => aggregate(p.rows, L.today));
-  const empCols: Col[] = [...who, { key: 'present', label: 'Days present', type: 'num' }, { key: 'absent', label: 'Days absent', type: 'num' }, { key: 'late', label: 'Late days', type: 'num' }, { key: 'missed', label: 'Missed End Day', type: 'num' }, ...TIME, { key: 'offline', label: 'Offline (min)', type: 'min' }, { key: 'prod', label: 'Productivity %', type: 'pct' }, { key: 'calls', label: 'Calls', type: 'num' }, { key: 'talk', label: 'Talk time (min)', type: 'min' }];
-  const empRow = (a: any) => ({ ...base(a.employee), present: a.daysPresent, absent: a.daysAbsent, late: a.lateDays, missed: a.missedEndDays, active: min(a.activeMs), idle: min(a.idleMs), break: min(a.breakMs), offline: min(a.offlineMs), prod: a.productivity.pct, calls: a.calls, talk: min(a.talkSeconds * 1000) });
+  const empCols: Col[] = [...who, { key: 'present', label: 'Days present', type: 'num' }, { key: 'absent', label: 'Days absent', type: 'num' }, { key: 'late', label: 'Late days', type: 'num' }, { key: 'missed', label: 'Missed End Day', type: 'num' }, ...TIME, { key: 'offline', label: 'Offline (min)', type: 'min' }, { key: 'prod', label: 'Productivity %', type: 'pct' }, { key: 'calls', label: 'Calls', type: 'num' }, { key: 'callMin', label: 'Call time (min, within work)', type: 'min' }, { key: 'desk', label: 'Desktop active (min)', type: 'min' }, { key: 'mob', label: 'Mobile active (min)', type: 'min' }];
+  const empRow = (a: any) => ({ ...base(a.employee), present: a.daysPresent, absent: a.daysAbsent, late: a.lateDays, missed: a.missedEndDays, active: min(a.activeMs), idle: min(a.idleMs), break: min(a.breakMs), offline: min(a.offlineMs), prod: a.productivity.pct, calls: a.calls, callMin: min(a.callMs), desk: min(a.desktopActiveMs), mob: min(a.mobileActiveMs) });
   switch (type) {
     case 'employee': return { columns: empCols, rows: agg.map(empRow) };
     case 'telecalling': return { columns: empCols, rows: agg.filter((a) => a.employee.category === 'TELECALLING').map(empRow) };
@@ -54,13 +56,24 @@ async function build(type: string, L: Awaited<ReturnType<typeof loadRange>>): Pr
       return { columns: [...who, { key: 'name', label: app ? 'Application' : 'Website' }, { key: 'category', label: 'Productivity' }, { key: 'time', label: 'Time (min)', type: 'min' }, { key: 'pct', label: '% of usage', type: 'pct' }, { key: 'last', label: 'Last active', type: 'dt' }],
         rows: [...g.values()].sort((a, b) => a.employee.localeCompare(b.employee) || b.ms - a.ms).map((x) => ({ ...x, time: min(x.ms), last: dt(x.last) })) };
     }
+    case 'calls': {
+      const f = dayBounds(L.from).from, t = dayBounds(L.to).to, who2 = new Map(L.users.map((u) => [String(u._id), L.perUser.find((p) => String(p.u._id) === String(u._id))!.rows[0].employee]));
+      const logs: any[] = await CallLog.find({ employee: { $in: L.users.map((u) => u._id) }, startTime: { $gte: f, $lt: t } }).sort({ startTime: 1 }).select('employee startTime endTime duration callStatus disposition durationSource').lean();
+      return { columns: [...who, { key: 'start', label: 'Call start', type: 'dt' }, { key: 'end', label: 'Call end', type: 'dt' }, { key: 'dur', label: 'Duration (min)', type: 'min' }, { key: 'status', label: 'Status' }, { key: 'disp', label: 'Disposition' }, { key: 'ver', label: 'Duration source' }],
+        rows: logs.map((c) => ({ ...base(who2.get(String(c.employee))!), start: dt(c.startTime), end: dt(c.endTime || new Date(new Date(c.startTime).getTime() + c.duration * 1000)), dur: min(c.duration * 1000), status: c.callStatus, disp: c.disposition, ver: c.durationSource === 'DEVICE' ? 'Device call log (verified)' : 'App timer' })) };
+    }
+    case 'desktop-activity': return { columns: [{ key: 'date', label: 'Date' }, ...who, { key: 'active', label: 'Desktop active (min)', type: 'min' }, { key: 'idle', label: 'Desktop idle (min)', type: 'min' }, { key: 'offline', label: 'Offline (min)', type: 'min' }, { key: 'top', label: 'Top application' }, { key: 'prod', label: 'Productivity %', type: 'pct' }],
+      rows: flat.filter((x) => x.desktopDay && x.startAt).map((x) => ({ date: x.day, ...base(x.employee), active: min(x.desktopActiveMs), idle: min(x.desktopIdleMs), offline: min(x.offlineMs), top: x.topApp?.name || '', prod: x.productivity.pct })) };
+    case 'mobile-activity': return { columns: [{ key: 'date', label: 'Date' }, ...who, { key: 'active', label: 'Mobile active (min)', type: 'min' }, { key: 'call', label: 'Call time (min)', type: 'min' }, { key: 'calls', label: 'Calls', type: 'num' }, { key: 'sessions', label: 'App sessions', type: 'num' }],
+      rows: flat.filter((x) => x.mobileActiveMs > 0 || x.calls > 0).map((x) => ({ date: x.day, ...base(x.employee), active: min(x.mobileActiveMs), call: min(x.callMs), calls: x.calls, sessions: (L.ctx.mm.get(`${x.employee._id}|${x.day}`) || []).filter((e: any) => e.type === 'APP_FOREGROUND').length })) };
     case 'missed-end-day': return { columns: [{ key: 'date', label: 'Date' }, ...who, { key: 'end', label: 'Recorded end', type: 'dt' }, { key: 'closed', label: 'Closed by system at', type: 'dt' }, { key: 'reason', label: 'Reason' }, ...TIME],
       rows: flat.filter((x) => x.missedEnd).map((x) => ({ date: x.day, ...base(x.employee), end: dt(x.endAt), closed: dt(x.closedAt), reason: x.endReason === 'AUTO_NEW_DAY' ? 'Not ended before next day' : x.endReason === 'AUTO_CUTOFF' ? 'Closed at cutoff time' : x.open ? 'Never ended' : x.endReason || '', active: min(x.activeMs), idle: min(x.idleMs), break: min(x.breakMs) })) };
     case 'offline-devices': {
-      const devs: any[] = await WorkDevice.find({ employee: { $in: L.users.map((u) => u._id) } }).lean(), dm = new Map(devs.map((d) => [String(d.employee), d])), now = Date.now();
-      return { columns: [...who, { key: 'device', label: 'Device' }, { key: 'platform', label: 'Platform' }, { key: 'version', label: 'App version' }, { key: 'seen', label: 'Last heartbeat', type: 'dt' }, { key: 'off', label: 'Offline for (min)', type: 'num' }, { key: 'state', label: 'Today' }],
-        rows: L.perUser.map((p) => { const d = dm.get(String(p.u._id)), seen = d?.lastSeenAt ? new Date(d.lastSeenAt).getTime() : 0, last = p.rows[p.rows.length - 1]; return { seen, d, p, last }; })
-          .filter((x) => !x.d || now - x.seen >= L.policy.offlineAfterSec * 1000).map((x) => ({ ...base(x.last.employee), device: x.d?.hostname || 'No desktop registered', platform: x.d?.platform || '', version: x.d?.version || '', seen: dt(x.d?.lastSeenAt), off: x.d ? Math.round((now - x.seen) / 60000) : '', state: x.last.state })) };
+      const devs: any[] = await WorkDevice.find({ employee: { $in: L.users.map((u) => u._id) } }).lean(), now = Date.now(), by = new Map(L.perUser.map((p) => [String(p.u._id), p.rows[p.rows.length - 1]]));
+      const rows: any[] = []; for (const p of L.perUser) { const mine = devs.filter((d) => String(d.employee) === String(p.u._id)), last = p.rows[p.rows.length - 1];
+        if (!mine.length) rows.push({ ...base(last.employee), type: '', device: 'No device registered', os: '', version: '', seen: '', off: '', state: last.state });
+        for (const d of mine) { const st = deviceStatus(d, now, L.policy); if (st !== 'OFFLINE') continue; rows.push({ ...base(by.get(String(d.employee))!.employee), type: d.type, device: d.hostname || d.type, os: d.platform || '', version: d.version || '', seen: dt(d.lastSeenAt), off: d.lastSeenAt ? Math.round((now - new Date(d.lastSeenAt).getTime()) / 60000) : '', state: last.state }); } }
+      return { columns: [...who, { key: 'type', label: 'Device type' }, { key: 'device', label: 'Device' }, { key: 'os', label: 'OS' }, { key: 'version', label: 'App version' }, { key: 'seen', label: 'Last heartbeat', type: 'dt' }, { key: 'off', label: 'Offline for (min)', type: 'num' }, { key: 'state', label: 'Today' }], rows };
     }
     default: throw new HttpError(404, 'Unknown report');
   }

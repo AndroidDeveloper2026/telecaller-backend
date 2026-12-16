@@ -11,7 +11,7 @@ import { getDispositions } from '../settings/settings.routes';
 const cs = z.enum(CALL_STATUS as [string, ...string[]]); const iso = z.string().datetime({ offset: true });
 const createS = z.object({ contactId: objectId, startTime: iso, endTime: iso.optional(), duration: z.coerce.number().int().min(0).optional(), callStatus: cs.optional(), disposition: z.string(), notes: z.string().max(2000).optional(), followUpAt: iso.optional(), durationSource: z.enum(['MANUAL', 'DEVICE']).optional(), clientId: z.string().max(64).optional() }).strict();
 const updateS = z.object({ disposition: z.string().optional(), notes: z.string().max(2000).optional(), callStatus: cs.optional(), followUpAt: iso.optional() }).strict();
-export const logQuery = pageQuery.extend({ department: z.string().refine((v) => DEPARTMENTS.includes(v), 'Unknown department').optional(), employeeId: objectId.optional(), contactId: objectId.optional(), from: z.string().optional(), to: z.string().optional(), disposition: z.string().optional(), callStatus: cs.optional() });
+export const logQuery = pageQuery.extend({ department: z.enum(DEPARTMENTS as [string, ...string[]]).optional(), employeeId: objectId.optional(), contactId: objectId.optional(), from: z.string().optional(), to: z.string().optional(), disposition: z.string().optional(), callStatus: cs.optional() });
 
 export async function buildFilter(q: any, u: AuthUser) {
   const f: any = {};
