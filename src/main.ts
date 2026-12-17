@@ -2,10 +2,10 @@ import 'dotenv/config';
 import dns from 'node:dns';
 import http from 'http';
 import mongoose from 'mongoose';
-import { loadDepartments } from './models';
 import { createApp } from './app';
 import { initSocket } from './common/socket';
 import { migrateDepartments, seedAdmin } from './modules/users/users.service';
+import { initDepartments } from './modules/departments/departments.service';
 import { migrateContactImports } from './modules/contacts/contacts.migrate';
 
 // Public DNS resolvers: fixes `querySrv ECONNREFUSED` for mongodb+srv (Atlas) URIs.
@@ -19,7 +19,7 @@ async function connectDb() {
     try {
       await mongoose.connect(uri, { serverSelectionTimeoutMS: 10000 });
       console.log('MongoDB connected');
-      await loadDepartments();
+      await initDepartments();
       await migrateDepartments();
       await migrateContactImports();
       await migrateWorkpulse();

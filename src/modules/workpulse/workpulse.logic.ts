@@ -1,7 +1,7 @@
 import { TZ } from '../../common/util';
 
 export type WpStatus = 'NotStarted' | 'Working' | 'OnBreak' | 'Idle' | 'Offline' | 'DayEnded';
-export interface WpEvent { id: string; type: string; ts: Date | string; reason?: string }
+export interface WpEvent { id: string; type: string; ts: Date | string; reason?: string; source?: string }
 export interface WpPolicy {
   start: string; end: string; lunchStart: string; lunchEnd: string; lateGraceMin: number;
   /** Time after which an unclosed day is closed automatically (HH:MM, business timezone). */
@@ -12,8 +12,10 @@ export interface WpPolicy {
   idleThresholdMin: number;
   /** A desktop that has not sent a heartbeat for this long is shown as offline. */
   offlineAfterSec: number;
+  /** A phone whose app is in the background stays 'online (background)' for this long after its last heartbeat. */
+  mobileBackgroundMin: number;
 }
-export const DEFAULT_POLICY: WpPolicy = { start: '10:00', end: '19:00', lunchStart: '13:30', lunchEnd: '14:30', lateGraceMin: 10, cutoff: '21:00', reminderMin: 15, idleThresholdMin: 5, offlineAfterSec: 90 };
+export const DEFAULT_POLICY: WpPolicy = { start: '10:00', end: '19:00', lunchStart: '13:30', lunchEnd: '14:30', lateGraceMin: 10, cutoff: '21:00', reminderMin: 15, idleThresholdMin: 5, offlineAfterSec: 90, mobileBackgroundMin: 30 };
 
 const time = (v: Date | string) => new Date(v).getTime();
 const active = (s: WpStatus) => s === 'Working' || s === 'Idle';

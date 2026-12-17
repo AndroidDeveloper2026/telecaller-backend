@@ -26,7 +26,7 @@ export const coordinatorsRouter = Router(); const r = api(coordinatorsRouter, 'c
 r('get', '/', A, 'List Operations Coordinators', validate({ query: listQ }), async (req) => {
   const page: any = await listUsers(req.q, 'COORDINATOR'); const ids = page.items.map((i: any) => i._id);
   const counts = await User.aggregate([{ $match: { role: 'EMPLOYEE', teamLead: { $in: ids } } }, { $group: { _id: { l: '$teamLead', d: { $arrayElemAt: ['$departments', 0] } }, n: { $sum: 1 } } }]);
-  page.items = page.items.map((i: any) => { const by: Record<string, number> = Object.fromEntries(DEPARTMENTS.map((d) => [d, 0])); counts.filter((x: any) => String(x._id.l) === String(i._id)).forEach((x: any) => { if (x._id.d) by[x._id.d] = (by[x._id.d] || 0) + x.n; }); return { ...sanitize(i), teamSize: Object.values(by).reduce((a, b) => a + b, 0), teamByDepartment: by }; }); return page;
+  page.items = page.items.map((i: any) => { const by: Record<string, number> = Object.fromEntries(DEPARTMENTS.map((d) => [d, 0])); counts.filter((x: any) => String(x._id.l) === String(i._id)).forEach((x: any) => { if (x._id.d) by[x._id.d] = (by[x._id.d] || 0) + x.n; }); return { ...sanitize(i), teamSize: by.ADMISSION + by.LOAN, teamByDepartment: by }; }); return page;
 });
 r('post', '/', A, 'Create Operations Coordinator', validate({ body: create }), async (req) => {
   const { employeeIds, ...d } = req.body; await checkTeam([d.department], employeeIds || []); const u: any = await createUser({ ...d, role: 'COORDINATOR' }); if (employeeIds?.length) await setTeam(String(u._id), employeeIds); return u;
